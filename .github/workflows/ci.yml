@@ -1,0 +1,79 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Gitleaks and private file guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reject private inputs and generated firmware
+        run: |
+          if git ls-files | grep -Ei '(^|/)(archive|diagnostics|backups|private|build(-[^/]*)?|dist(-[^/]*)?)/|(^|/)(credentials\.txt|secrets\.h|stock_fingerprint\.h|\.env(\..*)?)$|\.(elf|bin|map|key|pem|hex|uf2)$' | grep -vx 'tests/fixtures/energy-v1.hex'; then
+            echo "Remove the private inputs or compiled artifacts listed above."
+            exit 1
+          fi
+      - name: Scan Git history and working tree
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --redact=100 --log-opts="--all" .
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 .
+
+  host:
+    name: Controller and UI tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Run host tests with sanitizers and Node
+        run: |
+          node --version
+          clang++ --version
+          sh test.sh
+
+  firmware:
+    name: Compile and verify ESP32-C6 images
+    needs: secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Arduino CLI and ESP32 core
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cli.tgz" https://github.com/arduino/arduino-cli/releases/download/v1.5.1/arduino-cli_1.5.1_Linux_64bit.tar.gz
+          echo "28a8e119c498a25607821c36cb2dc49e8463941b261a0d99091baa7bc692dd2b  $RUNNER_TEMP/cli.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cli.tgz" -C "$RUNNER_TEMP" arduino-cli
+          "$RUNNER_TEMP/arduino-cli" core update-index
+          "$RUNNER_TEMP/arduino-cli" core install esp32:esp32@3.3.11
+      - name: Build with temporary credentials and discard images
+        run: ARDUINO_CLI="$RUNNER_TEMP/arduino-cli" python3 tools/check_build.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware-verification
+          path: build-tests/firmware-report.json
+          if-no-files-found: error
+          retention-days: 14

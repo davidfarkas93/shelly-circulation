@@ -1,0 +1,38 @@
+# Private device configuration and live captures
+credentials.txt
+secrets.h
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+backups/
+diagnostics/
+
+# Arduino outputs can embed credentials, including archived OTA images
+build/
+build-*/
+dist/
+dist-*/
+*.bin
+*.elf
+*.map
+*.hex
+*.uf2
+
+# Local development
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+
+# Machine-specific provisioning, release history and operational notes
+stock_fingerprint.h
+/archive/
+/private/
+/.local/
+*.bak
+*.log
+
+!tests/fixtures/energy-v1.hex
