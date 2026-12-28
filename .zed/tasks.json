@@ -1,0 +1,16 @@
+[
+  {
+    "label": "Verify",
+    "command": "mise exec node@22 -- sh test.sh",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Compile firmware",
+    "command": "python3 tools/check_build.py",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  }
+]

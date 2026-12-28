@@ -4,3 +4,9 @@
 - Run `sh test.sh` with Clang, sanitizer runtimes, Python 3 and Node.js. The script skips UI tests if Node is missing.
 - Run `python3 tools/check_build.py` with Arduino CLI 1.5.1 and ESP32 core 3.3.11 for an isolated ESP32-C6 compile. Keep the 8 MB partition and image checks in place.
 - Keep credentials, deployment tools, private device identifiers, live captures, backups and generated images out of Git and CI artifacts. Never flash or contact a live controller as part of testing.
+
+## Editor tasks
+
+Open Zed’s task picker and run `Verify` for the standard check. The command source is [.zed/tasks.json](.zed/tasks.json). Agents should inspect the selected task and run its command from this directory. Keep command changes in that file. Do not start deployment or hardware tasks as part of verification.
+
+Other tasks include `Compile firmware`.
