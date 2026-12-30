@@ -56,7 +56,7 @@ class Runtime {
   void updateHygiene(uint64_t session,uint64_t until);
   void updateDhwHeating(bool active,uint64_t expires_ms);
   bool configureSensorRoles(const SensorRoles& roles);
-  bool maintenance(bool enabled);
+  bool maintenance(bool enabled, bool requireIdle = false);
   void persistIfDue();  // Called by web/Arduino task, never by control task.
   static uint64_t nowMs();
  private:

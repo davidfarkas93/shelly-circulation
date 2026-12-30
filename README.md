@@ -14,7 +14,7 @@ A fresh tank reading below the start minimum (40 °C by default) still blocks no
 
 ## Run the offline tests
 
-Use Clang with AddressSanitizer and UndefinedBehaviorSanitizer, Python 3 with cryptography and requests, and Node.js. Install Mbed TLS development headers for the device signature test. CI uses Node 26.13.1.
+Use Clang with AddressSanitizer and UndefinedBehaviorSanitizer, Python 3 with cryptography, and Node.js. Install the Mbed TLS and cJSON development packages for the device signature and direct update simulations. CI uses Node 26.13.1.
 
 ```sh
 node --version
@@ -39,6 +39,6 @@ The check compiles a temporary copy with a disposable signing key. It validates 
 
 Read [Releases and recovery](RELEASES.md) before using any build. The controller reads its login and setup AP passwords from NVS. A controller without a valid record leaves the relay off and does not start networking. Existing controllers need one private migration. Subsequent versions use the same signed OTA image for every provisioned controller on this hardware.
 
-The optional Home Assistant MQTT Update companion starts in discovery-only mode. Installation needs explicit configuration and a trusted HTTPS route. No tool in the verification suite accesses a live device.
+With MQTT configured, the controller advertises Home Assistant firmware updates and reads the signed release manifest directly from GitHub over HTTPS. Installation is opt-in and requires authenticated MQTT over TLS. Keep the signed web uploader for recovery. No tool in the verification suite accesses a live device.
 
 The default build will only initialize an erased filesystem partition if mounting fails. It leaves unfamiliar nonempty partitions intact. Site-specific provisioning, diagnostics and deployment scripts are outside this repository.

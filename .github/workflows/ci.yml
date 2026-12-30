@@ -48,7 +48,7 @@ jobs:
           node-version: '26.13.1'
           package-manager-cache: false
       - name: Install Python build dependencies
-        run: sudo apt-get update -qq && sudo apt-get install -y python3-cryptography python3-requests libmbedtls-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y python3-cryptography libmbedtls-dev libcjson-dev
       - name: Run host tests with sanitizers and Node
         run: |
           node --version
@@ -65,7 +65,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Python build dependencies
-        run: sudo apt-get update -qq && sudo apt-get install -y python3-cryptography python3-requests
+        run: sudo apt-get update -qq && sudo apt-get install -y python3-cryptography
       - name: Install Arduino CLI and ESP32 core
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/cli.tgz" https://github.com/arduino/arduino-cli/releases/download/v1.5.1/arduino-cli_1.5.1_Linux_64bit.tar.gz

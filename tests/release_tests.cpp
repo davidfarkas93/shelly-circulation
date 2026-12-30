@@ -1,15 +1,7 @@
 #include "DeviceIdentity.h"
 #include "ReleaseProof.h"
 #ifdef HOST_SIGNATURE_TEST
-// Ubuntu's host library may still expose the v2 error-returning API.
-#include <mbedtls/version.h>
-#include <mbedtls/sha256.h>
-#if MBEDTLS_VERSION_MAJOR == 2
-#define mbedtls_sha256 mbedtls_sha256_ret
-#define mbedtls_sha256_starts mbedtls_sha256_starts_ret
-#define mbedtls_sha256_update mbedtls_sha256_update_ret
-#define mbedtls_sha256_finish mbedtls_sha256_finish_ret
-#endif
+#include "host_mbed.h"
 #include "SignedUpdate.h"
 #endif
 #include <cassert>
@@ -29,7 +21,10 @@ struct Store {
   std::string getString(const char*, const char*) const { return value; }
 };
 
+#include "direct_update_tests.h"
+
 int main() {
+  policyTests();
   Store store;
   release::Identity identity;
   const std::string seed = "v1|016|" + std::string(16, 'a') + std::string(8, 'b');
@@ -67,6 +62,8 @@ int main() {
   std::string line, record;
   std::getline(std::cin, record);
   assert(identity.decode(record) && identity.admin.size() == 32 && identity.ap.size() == 24);
+  std::getline(std::cin, line);
+  downloadTests(line);
   std::getline(std::cin, line);
   SignedUpdate verifier;
   unsigned char data[2048] = {};

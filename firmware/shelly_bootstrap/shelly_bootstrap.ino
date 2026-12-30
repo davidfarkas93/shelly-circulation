@@ -19,6 +19,8 @@
 #include "HtmlStream.h"
 #include "DeviceIdentity.h"
 #include "SignedUpdate.h"
+#include "DirectUpdate.h"
+DirectUpdate directUpdate;
 
 release::Identity deviceIdentity;
 SignedUpdate signedUpdate;
@@ -609,12 +611,18 @@ void setup() {
   server.onNotFound([]() { server.send(404, "text/plain", "Not found"); });
   server.begin();
   learning.begin();
-  energy.begin();
+  energy.begin(migrationSeed != nullptr);
   controllerRuntime.beginSensors();  // Takes over GPIO16; UART logging is disabled from here.
 }
 
 void loop() {
   if (!provisioned) { delay(250); return; }
+  if (!uploadSeen && !restartAt &&
+      directUpdate.poll(energy, controllerRuntime, VERSION, learning.timeValid())) {
+    ESP.restart();
+    return;
+  }
+  if (directUpdate.installing()) { delay(10); return; }
   server.handleClient();
   controllerRuntime.persistIfDue();
   learning.poll(controllerRuntime);
