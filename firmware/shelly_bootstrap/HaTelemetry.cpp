@@ -57,6 +57,14 @@ String HaTelemetry::state(EnergyService& energy,LearningService& learning,const 
  boolean("review_cycle",c.review_cycle);boolean("review_mode",s.review_mode);boolean("pump_running",c.pump_running);boolean("operation_enabled",s.operation_enabled);boolean("learning_enabled",learning.enabled());boolean("predictive_start_enabled",s.config.predictive_enabled);boolean("controller_fault",c.fault!=circulation::Reason::NoDemand);
  boolean("away_fresh",now<s.context.expires_ms);boolean("comfort_window_open",s.comfort_window_open);
  if(now<s.context.expires_ms)boolean("away_active",s.context.occupancy==circulation::Occupancy::Away);else cJSON_AddNullToObject(doc,"away_active");
+ number("effective_return_min_c",s.start_readiness.effective_return_min_c);
+ number("return_trend_c",c.return_trend_c);
+ boolean("thermal_control",s.config.thermal_control);
+ number("thermal_proposal_s",c.thermal_proposal_ms ? c.thermal_proposal_ms / 1000.0 : NAN);
+ number("thermal_proposals",c.counters.thermal_proposals);
+ number("thermal_cycles",c.counters.thermal_cycles);
+ number("thermal_streak",c.thermal_streak);
+ boolean("thermal_warning",c.thermalWarning());
  number("predictive_starts",c.counters.predictive_starts);
  number("supply_temp_c",s.temperatures.supply.valid(now,s.config.sensor_max_age_ms)?s.temperatures.supply.c:NAN);
  number("return_temp_c",s.temperatures.returned.valid(now,s.config.sensor_max_age_ms)?s.temperatures.returned.c:NAN);

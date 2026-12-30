@@ -28,7 +28,7 @@ Download all six assets from the draft. Check SHA256SUMS, both signatures agains
 The draft contains firmware-ota.bin and firmware-ota.json, firmware-first-flash.bin and firmware-first-flash.json, firmware-report.json and SHA256SUMS. Check the sums for transfer errors. Verify each signature using the independently pinned public key before first use. With the files in an external directory and the repository as the current directory, run the following check.
 
 ~~~sh
-python3 tools/verify_release.py /secure/public.pem /path/to/downloads v1.8.0
+python3 tools/verify_release.py /secure/public.pem /path/to/downloads v1.9.0
 ~~~
 
 The verifier covers the image type, hardware target, stable version, size and digest. The separate report and checksum file are informational. The device checks the OTA proof and image independently. This is application-level verification. It does not enable hardware secure boot, encrypted NVS, flash encryption or hardware anti-rollback. Protect physical access and the management network.
@@ -47,6 +47,12 @@ python3 tools/check_build.py --migration /secure/credentials.json --public-key /
 - The only output is private-migration.bin. It contains credentials. On a separately authorized maintenance visit, use only the legacy authenticated OTA path over a trusted isolated network. Verify the artifact and controller identity out of band first. Never send admin credentials over untrusted HTTP.
 - The migration writes a single circ-auth record only when absent, rereads it and checks for an exact match. Existing network, MQTT and control namespaces are left alone. A missing, conflicting or unreadable record prevents controller startup and requires local recovery. Do not retry blindly.
 - Confirm the existing login, settings, sensor roles and relay state after restart. Check migration_build in authenticated /api/status. For the next step choose the reviewed generic firmware-ota.bin and matching firmware-ota.json in the dashboard. Only the migration build accepts the same numeric version. After reboot verify migration_build is false, check stored settings and confirm normal operation. Residual private bytes can remain in the inactive slot. Keep device storage private.
+
+## Validate observation before enabling thermal stops
+
+1. After an authorized upgrade, confirm version 1.9.0, saved sensor assignments and comfort settings. Confirm **Csak megfigyelés** and `thermal_control=false`. A 600-second automatic comfort cycle is required for proposals. Shorter configurations stay unchanged.
+2. Compare the first proposed time with the actual stop reason and duration in Home Assistant. Look especially for proposals followed by full comfort, missing tank data or an unexpected trend. Observation still allows genuine timeout latches. Investigate faults separately.
+3. Check comfort at the taps at the proposed times. The 35 °C return floor remains unvalidated. Home Assistant samples can miss changes between updates. Keep observation enabled until the results support activation and the owner approves it. Return to **Csak megfigyelés** if comfort declines or repeated thermal warnings need investigation.
 
 ## New devices only
 

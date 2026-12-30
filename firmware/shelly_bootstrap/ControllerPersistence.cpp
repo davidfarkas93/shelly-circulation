@@ -35,18 +35,19 @@ bool envelope(const uint8_t* data, size_t size, size_t expected, uint32_t magic,
 }
 StoredRecord encodeConfig(const Config& c) {
   Writer w;
-  w.u32(0x43495243); w.u32(3);  // Read schemas 1/2; predictive operation is opt-in after upgrade.
+  w.u32(0x43495243); w.u32(4);  // Schemas 1–3 upgrade in observation mode.
   w.u32(c.min_run_ms); w.u32(c.max_run_ms); w.u32(c.min_restart_ms); w.u32(c.technical_restart_ms);
   w.u32(c.stable_ms); w.u32(c.sensor_max_age_ms); w.u32(c.ready_max_ms); w.u32(c.recovery_ms); w.u32(c.degraded_manual_max_ms);
   w.real(c.supply_min_c); w.real(c.target_delta_c); w.real(c.ready_return_min_c); w.real(c.ready_hysteresis_c); w.real(c.over_temperature_c);
   w.u32(c.automatic_enabled); w.u32(c.manual_allow_cold); w.u32(c.allow_single_sensor_manual); w.u32(c.allow_no_sensor_manual);
-  w.u32(c.priming_max_ms);w.u32(c.predictive_enabled);
+  w.u32(c.priming_max_ms);w.u32(c.predictive_enabled);w.u32(c.thermal_control);
   return w.finish();
 }
 bool decodeConfig(const uint8_t* data, size_t size, Config& config) {
   bool old=envelope(data,size,84,0x43495243);
   bool v2=envelope(data,size,88,0x43495243,2);
-  if (!old && !v2 && !envelope(data,size,92,0x43495243,3)) return false;
+  bool v3=envelope(data,size,92,0x43495243,3);
+  if (!old && !v2 && !v3 && !envelope(data,size,96,0x43495243,4)) return false;
   Reader r{data,8}; Config c;
   c.min_run_ms=r.u32(); c.max_run_ms=r.u32(); c.min_restart_ms=r.u32(); c.technical_restart_ms=r.u32();
   c.stable_ms=r.u32(); c.sensor_max_age_ms=r.u32(); c.ready_max_ms=r.u32(); c.recovery_ms=r.u32(); c.degraded_manual_max_ms=r.u32();
@@ -55,20 +56,23 @@ bool decodeConfig(const uint8_t* data, size_t size, Config& config) {
   c.automatic_enabled=flags[0]; c.manual_allow_cold=flags[1]; c.allow_single_sensor_manual=flags[2]; c.allow_no_sensor_manual=flags[3];
   if(!old)c.priming_max_ms=r.u32();
   if(!old&&!v2){auto flag=r.u32();if(flag>1)return false;c.predictive_enabled=flag==1;}
+  if(!old&&!v2&&!v3){auto flag=r.u32();if(flag>1)return false;c.thermal_control=flag==1;}
   if (!validConfig(c)) return false;
   config=c; return true;
 }
 StoredRecord encodeCounters(const Counters& c) {
-  Writer w; w.u32(0x53544154); w.u32(2);
+  Writer w; w.u32(0x53544154); w.u32(3);
   w.u64(c.starts_total); w.u64(c.runtime_total_ms); w.u64(c.manual_starts); w.u64(c.external_starts);
   w.u64(c.successful_cycles); w.u64(c.timeout_cycles); w.u64(c.blocked_ready); w.u64(c.blocked_cooldown);
   for (auto time:c.warmup_ms) w.u32(time);
   w.u32(c.warmup_count); w.u32(c.warmup_cursor);w.u64(c.predictive_starts);
+  w.u64(c.thermal_cycles); w.u64(c.thermal_proposals);
   return w.finish();
 }
 bool decodeCounters(const uint8_t* data, size_t size, Counters& counters) {
   bool old=envelope(data,size,164,0x53544154);
-  if (!old && !envelope(data,size,172,0x53544154,2)) return false;
+  bool v2=envelope(data,size,172,0x53544154,2);
+  if (!old && !v2 && !envelope(data,size,188,0x53544154,3)) return false;
   Reader r{data,8}; Counters c;
   c.starts_total=r.u64(); c.runtime_total_ms=r.u64(); c.manual_starts=r.u64(); c.external_starts=r.u64();
   c.successful_cycles=r.u64(); c.timeout_cycles=r.u64(); c.blocked_ready=r.u64(); c.blocked_cooldown=r.u64();
@@ -76,6 +80,7 @@ bool decodeCounters(const uint8_t* data, size_t size, Counters& counters) {
   auto count=r.u32(),cursor=r.u32(); if(count>20 || cursor>=20) return false;
   c.warmup_count=uint8_t(count); c.warmup_cursor=uint8_t(cursor);
   if(!old)c.predictive_starts=r.u64();
+  if(!old&&!v2){c.thermal_cycles=r.u64();c.thermal_proposals=r.u64();}
   counters=c; return true;
 }
 StoredRecord encodeRoles(const SensorRoles& roles) {

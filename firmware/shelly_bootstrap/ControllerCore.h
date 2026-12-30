@@ -1,5 +1,6 @@
 #pragma once
 #include "DemandInputs.h"
+#include "ThermalLimit.h"
 #include "TemperatureService.h"
 #include <array>
 #include <cstdint>
@@ -13,7 +14,7 @@ enum class Reason : uint8_t {
   TechnicalInterval, SupplyCold, AutomationDisabled, PredictionDisabled,
   HardwareUncommissioned, Maintenance, ClockFault, ConfigInvalid, Acknowledged,
   RequestExpired, Busy, DiagnosticTest, DiagnosticComplete, DiagnosticStopped, ManualStop, ControllerDisabled,
-  TankCold, SupplyPriming, PrimingTimeout, PrimingCooldown, ComfortWindow, ComfortWindowEnded, HygieneCycle, HygieneEnded
+  TankCold, SupplyPriming, PrimingTimeout, PrimingCooldown, ComfortWindow, ComfortWindowEnded, HygieneCycle, HygieneEnded, ThermalLimitReached
 };
 enum class Occupancy : uint8_t { Unknown, Home, Away };
 enum class Mode : uint8_t { Normal, Sleep, Vacation };
@@ -40,6 +41,7 @@ struct Config {
   float ready_hysteresis_c = 2;
   float over_temperature_c = 75;
   bool automatic_enabled = true;
+  bool thermal_control = false;  // Observe until explicitly enabled.
   bool predictive_enabled = false;
   bool manual_allow_cold = false;
   bool allow_single_sensor_manual = false;
@@ -51,6 +53,7 @@ struct Counters {
   uint64_t starts_total = 0, runtime_total_ms = 0;
   uint64_t manual_starts = 0, external_starts = 0, predictive_starts = 0;
   uint64_t successful_cycles = 0, timeout_cycles = 0;
+  uint64_t thermal_cycles = 0, thermal_proposals = 0;
   uint64_t blocked_ready = 0, blocked_cooldown = 0;
   std::array<uint32_t, 20> warmup_ms{};
   uint8_t warmup_count = 0, warmup_cursor = 0;
@@ -68,6 +71,9 @@ struct Snapshot {
   bool diagnostic_running = false;
   bool hygiene_running = false;
   bool priming = false;
+  float return_trend_c = NAN;
+  uint32_t thermal_proposal_ms = 0, thermal_streak = 0;
+  bool thermalWarning() const { return thermal_streak >= 3; }
   uint64_t transitions = 0;
   Counters counters{};
 };
@@ -130,7 +136,8 @@ class CirculationController {
   void state(State state, Reason reason);
   void stop(uint64_t now, Reason reason, bool fault = false);
   void setFault(Reason reason, bool latch);
-  float returnMinimum(uint64_t now, const TankTemperature& tank) const;
+  ThermalLimit thermal_;
+  bool thermal_cycle_ = false;
   bool warm(uint64_t now, const Inputs& in, bool hysteresis, bool reduced = false) const;
   StartSource startSource(uint64_t now, const Inputs& inputs) const;
 };

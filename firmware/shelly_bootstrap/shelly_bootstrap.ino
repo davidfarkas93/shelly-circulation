@@ -38,7 +38,7 @@ bool loadIdentity() {
 #error "This firmware is exclusively for Shelly 1 Gen4 / ESP32-C6."
 #endif
 
-constexpr char VERSION[] = "1.8.0"; // x-release-please-version
+constexpr char VERSION[] = "1.9.0"; // x-release-please-version
 constexpr char HOSTNAME[] = "shelly-circulation";
 constexpr uint32_t WIFI_RETRY_MS = 30000;
 constexpr uint32_t AP_FALLBACK_MS = 45000;
@@ -151,6 +151,10 @@ void handleControllerStatus() {
   String controllerId = WiFi.macAddress();
   controllerId.replace(":", "");
   controllerId.toLowerCase();
+  json += ",\"return_trend_c\":" + (std::isfinite(c.return_trend_c) ? String(c.return_trend_c,2) : String("null"));
+  json += ",\"thermal_proposal_s\":" + (c.thermal_proposal_ms ? String(c.thermal_proposal_ms/1000.0,1) : String("null"));
+  json += ",\"thermal_proposals\":" + number(counts.thermal_proposals) + ",\"thermal_cycles\":" + number(counts.thermal_cycles);
+  json += ",\"thermal_streak\":" + String(c.thermal_streak) + ",\"thermal_warning\":" + (c.thermalWarning() ? "true" : "false");
   json += ",\"controller_id\":\"shelly_circulation_" + controllerId + "\"";
   json += ",\"migration_build\":" + String(migrationSeed ? "true" : "false");
   json += ",\"hygiene_running\":"+String(c.hygiene_running?"true":"false");
@@ -190,7 +194,8 @@ void handleControllerStatus() {
   const auto& cfg = status.config;
   json += ",\"config\":{\"min_run_s\":" + String(cfg.min_run_ms/1000) + ",\"max_run_s\":" + String(cfg.max_run_ms/1000);
   json += ",\"min_restart_interval_s\":" + String(cfg.min_restart_ms/1000) + ",\"target_delta_c\":" + String(cfg.target_delta_c,2);
-  json += ",\"ready_return_min_c\":" + String(cfg.ready_return_min_c,2) + ",\"automatic_enabled\":" + (cfg.automatic_enabled ? "true" : "false") + ",\"priming_max_s\":"+String(cfg.priming_max_ms/1000)+",\"predictive_enabled\":"+String(cfg.predictive_enabled?"true":"false")+"}";
+  json += ",\"ready_return_min_c\":" + String(cfg.ready_return_min_c,2) + ",\"automatic_enabled\":" + (cfg.automatic_enabled ? "true" : "false") + ",\"priming_max_s\":"+String(cfg.priming_max_ms/1000)+",\"predictive_enabled\":"+String(cfg.predictive_enabled?"true":"false")
+       +",\"thermal_control\":"+(cfg.thermal_control?"true":"false")+"}";
   bool ctxFresh=now<status.context.expires_ms;
   json+=",\"away_fresh\":"+String(ctxFresh?"true":"false")+",\"away_active\":"+String(ctxFresh&&status.context.occupancy==circulation::Occupancy::Away?"true":"false");
   json+=",\"comfort_window_open\":"+String(status.comfort_window_open?"true":"false");
@@ -246,7 +251,7 @@ void handleControllerConfig() {
   for(int i=0;i<server.args();++i) {
     const String key=server.argName(i);
     if(key!="token" && key!="min_run_s" && key!="max_run_s" && key!="min_restart_interval_s" &&
-       key!="target_delta_c" && key!="ready_return_min_c" && key!="automatic_enabled" && key!="predictive_enabled" && key!="priming_max_s") {
+       key!="target_delta_c" && key!="ready_return_min_c" && key!="automatic_enabled" && key!="thermal_control" && key!="predictive_enabled" && key!="priming_max_s") {
       server.send(400,"text/plain","Ismeretlen beállítás."); return;
     }
   }
@@ -258,10 +263,12 @@ void handleControllerConfig() {
     server.send(400,"text/plain","Hibás vagy tartományon kívüli beállítás."); return;
   }
   config.priming_max_ms=uint32_t(priming*1000); config.min_run_ms=uint32_t(minRun*1000); config.max_run_ms=uint32_t(maxRun*1000); config.min_restart_ms=uint32_t(restart*1000);
-  for(auto key:{"automatic_enabled","predictive_enabled"})if(server.hasArg(key)) {
+  for(auto key:{"automatic_enabled","predictive_enabled","thermal_control"})if(server.hasArg(key)) {
     String enabled=server.arg(key);
     if(enabled!="true" && enabled!="false") { server.send(400,"text/plain","true vagy false szükséges."); return; }
-    if(String(key)=="automatic_enabled")config.automatic_enabled=enabled=="true";else config.predictive_enabled=enabled=="true";
+    if(String(key)=="automatic_enabled")config.automatic_enabled=enabled=="true";
+    else if(String(key)=="thermal_control")config.thermal_control=enabled=="true";
+    else config.predictive_enabled=enabled=="true";
   }
   if(!circulation::validConfig(config)) { server.send(400,"text/plain","A beállítás sértené a vezérlő korlátait."); return; }
   if(!controllerRuntime.configure(config)) { server.send(409,"text/plain","Nem menthető: futó ciklus, tárolóhiba vagy 10 másodperces íráskorlát."); return; }

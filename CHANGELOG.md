@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0
+
+- Restore the configured comfort target independently of tank temperature.
+- Observe possible thermal stops from minute eight of ten-minute automatic comfort cycles. Early stopping requires explicit activation.
+- Show proposals, return trend, target, separate stop counts and a repeated thermal warning in Home Assistant and the dashboard.
+
+Read [Releases and recovery](RELEASES.md) for the legacy migration and observation checks before activation.
+
 ## 1.8.0
 
 - Adapt the return temperature target to a fresh tank reading. Keep the configured ceiling, fallback for missing readings and the cold-tank block.
