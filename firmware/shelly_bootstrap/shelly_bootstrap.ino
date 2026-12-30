@@ -38,7 +38,7 @@ bool loadIdentity() {
 #error "This firmware is exclusively for Shelly 1 Gen4 / ESP32-C6."
 #endif
 
-constexpr char VERSION[] = "1.7.1"; // x-release-please-version
+constexpr char VERSION[] = "1.8.0"; // x-release-please-version
 constexpr char HOSTNAME[] = "shelly-circulation";
 constexpr uint32_t WIFI_RETRY_MS = 30000;
 constexpr uint32_t AP_FALLBACK_MS = 45000;

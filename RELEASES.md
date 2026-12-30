@@ -8,6 +8,14 @@
 4. After the release PR merges, review the protected packaging job and its exact tested revision. It tags the release and prepares a **draft**. Verify the six assets and the pinned public key before manually publishing on GitHub. Keep an incomplete draft private. If signing fails, inspect the tag and draft before retrying. Never replace published bytes.
 5. Check a new release on a spare controller before scheduling a production update. Confirm the pump is idle and the installation can tolerate downtime. Test recovery independently. This software has no verified automatic rollback after a bad boot.
 
+## Owner-approved manual releases
+
+Use this route when automatic release PRs are disabled. Prepare version.txt, the release manifest, sketch version and CHANGELOG.md in a reviewed PR. Merge after CI passes. Wait for all three push checks on main. In Actions, run **Firmware release** on main. The gate checks the exact commit and rejects an existing version before requesting approval.
+
+Review the resolved source, workflow and build dependencies in the run before approving **firmware-release**. Restrict the environment to the main branch and require owner review. Configure its signing key and public variable as below. Keep the private key in a separate recovery vault too. Never upload the key to a PR or repository secret. Manual dispatch does not require the automatic release flag or a PR token.
+
+Download all six assets from the draft. Check SHA256SUMS, both signatures against the independently pinned public key, the hardware report and the target commit. Check for private data. Only then publish the reviewed draft and confirm the tag and public downloads. If a job fails after draft creation, inspect the existing draft before taking further action. Publication never starts an installation.
+
 ## Enable release automation separately
 
 - Protect main, release tags and review of workflows and signing code. Create a protected environment named **firmware-release** restricted to main with required reviewers. Review every source and dependency used on the signing runner. Build and signing are separate steps on one runner, not an isolated signing service.

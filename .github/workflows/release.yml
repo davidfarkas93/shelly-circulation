@@ -1,5 +1,6 @@
 name: Firmware release
 on:
+  workflow_dispatch:
   workflow_run:
     workflows: [CI]
     types: [completed]
@@ -13,6 +14,7 @@ concurrency:
 jobs:
   plan:
     if: >-
+      github.event_name == 'workflow_run' &&
       vars.ENABLE_FIRMWARE_RELEASES == 'true' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.event == 'push' &&
@@ -40,23 +42,69 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  package:
+  gate:
     needs: plan
     if: >-
-      needs.plan.outputs.created == 'true' &&
-      needs.plan.outputs.sha == github.event.workflow_run.head_sha
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && needs.plan.result == 'skipped') ||
+       (needs.plan.result == 'success' && needs.plan.outputs.created == 'true' &&
+        needs.plan.outputs.sha == github.event.workflow_run.head_sha))
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      tag: ${{ steps.source.outputs.tag }}
+    steps:
+      - name: Require successful push CI for the exact main revision
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.plan.outputs.sha || github.sha }}
+          PLANNED: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/commits/main" --jq .sha)" = "$SHA"
+          run_id=$(gh api "$api/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$SHA" --jq '.workflow_runs[0] | select(.conclusion=="success") | .id')
+          test -n "$run_id"
+          gh api "$api/actions/runs/$run_id/jobs" | jq -e --arg sha "$SHA" '
+            [.jobs[] | select(.head_sha==$sha and .conclusion=="success") | .name] as $passed |
+            ["Controller and UI tests","Gitleaks and private file guard","Compile and verify ESP32-C6 images"] - $passed == []'
+          version=$(gh api "$api/contents/version.txt?ref=$SHA" --jq .content | base64 -d)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$(gh api "$api/git/matching-refs/tags/v$version" --jq 'length')" = 0
+            gh api "$api/releases" --paginate --jq '.[].tag_name' > "$RUNNER_TEMP/tags"
+            if grep -Fqx "v$version" "$RUNNER_TEMP/tags"; then exit 1; fi
+          else
+            test "$PLANNED" = "v$version"
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: firmware-release
     permissions:
       contents: write
     env:
-      TAG: ${{ needs.plan.outputs.tag }}
+      TAG: ${{ needs.gate.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.plan.outputs.sha }}
+          ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
+      - name: Recheck main after owner approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          test "$TAG" = "v$(jq -r '.["."]' .release-please-manifest.json)"
       - name: Install Python build dependencies
         run: sudo apt-get update -qq && sudo apt-get install -y python3-cryptography
       - name: Install Arduino CLI and ESP32 core
@@ -80,13 +128,22 @@ jobs:
           PRIVATE_KEY: ${{ secrets.FIRMWARE_SIGNING_KEY }}
         run: |
           printf '%s\n' "$PRIVATE_KEY" | env -u PRIVATE_KEY /usr/bin/python3 tools/release_assets.py "$RUNNER_TEMP/bundle" "$TAG"
-      - name: Attach signed assets to this draft only
+      - name: Verify the signed bundle and attach only to a draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
+          set -euo pipefail
+          /usr/bin/python3 tools/verify_release.py "$RUNNER_TEMP/public.pem" "$RUNNER_TEMP/bundle" "$TAG"
+          (cd "$RUNNER_TEMP/bundle" && sha256sum --check SHA256SUMS)
+          sha=$(git rev-parse HEAD)
+          test "$sha" = "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq 'length')" = 0
+            gh release create "$TAG" --draft --target "$sha" --title "$TAG" --notes-file CHANGELOG.md
+            test "$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)" = "$sha"
+          else
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$sha"
+          fi
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)" = "$(git rev-parse HEAD)"
           cd "$RUNNER_TEMP/bundle"
-          sha256sum --check SHA256SUMS
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" firmware-{ota,first-flash}.{bin,json} firmware-report.json SHA256SUMS
