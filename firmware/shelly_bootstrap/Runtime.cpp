@@ -1,3 +1,4 @@
+#include "UpdatePolicy.h"
 #include "Runtime.h"
 #include <esp_timer.h>
 #include <cstring>
@@ -277,9 +278,15 @@ bool Runtime::configure(const Config& config) {
   xSemaphoreGive(mutex_);
   return result;
 }
-bool Runtime::maintenance(bool enabled) {
+bool Runtime::maintenance(bool enabled, bool requireIdle) {
   if (!mutex_) return false;
   xSemaphoreTake(mutex_,portMAX_DELAY);
+  // Reserve the relay under the same lock used by the control tick. A request
+  // received during an active cycle must never interrupt it to start an OTA.
+  if (requireIdle && (maintenance_ || !release::idle(published_, Reason::NoDemand))) {
+    xSemaphoreGive(mutex_);
+    return false;
+  }
   maintenance_ = enabled;
   uint32_t epoch=++maintenance_epoch_;
   demand_.clear();
@@ -294,6 +301,7 @@ bool Runtime::maintenance(bool enabled) {
         (!current.sensor_task_running || (current.sensor_maintenance_acknowledged && current.sensor_maintenance_epoch==epoch))) return true;
     delay(5);
   }
+  if (requireIdle) maintenance(false);
   return false;
 }
 bool Runtime::configureSensorRoles(const SensorRoles& roles) {

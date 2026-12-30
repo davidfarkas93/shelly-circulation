@@ -1,0 +1,14 @@
+{
+  "bootstrap-sha": "4e790d923b03fa9b826cbc48b2bc58a31a943750",
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "include-component-in-tag": false,
+      "draft": true,
+      "force-tag-creation": true,
+      "extra-files": [
+        {"type": "generic", "path": "firmware/shelly_bootstrap/shelly_bootstrap.ino"}
+      ]
+    }
+  }
+}

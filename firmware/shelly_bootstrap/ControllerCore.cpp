@@ -108,11 +108,21 @@ void CirculationController::stop(uint64_t now, Reason reason, bool fault) {
   if (fault) setFault(reason, reason == Reason::MaxRuntime || reason == Reason::ClockFault || reason == Reason::OverTemperature);
   else state(reason == Reason::TargetReached ? State::Ready : State::Cooldown, reason);
 }
-bool CirculationController::warm(uint64_t now, const Temperatures& t, bool hysteresis, bool reduced) const {
+static constexpr float kReducedTargetC = 34.0f;
+
+float CirculationController::returnMinimum(uint64_t now, const TankTemperature& tank) const {
+  if (!tank.valid(now) || tank.c < config_.supply_min_c) return config_.ready_return_min_c;
+  // Allow the same temperature drop from the tank as across the local loop.
+  // Never raise a lower user setting or adapt below the reduced comfort target.
+  return std::min(config_.ready_return_min_c, std::max(kReducedTargetC, tank.c - config_.target_delta_c));
+}
+
+bool CirculationController::warm(uint64_t now, const Inputs& in, bool hysteresis, bool reduced) const {
+  const auto& t = in.temperatures;
   if (!t.supply.valid(now, config_.sensor_max_age_ms) || !t.returned.valid(now, config_.sensor_max_age_ms)) return false;
-  if(reduced)return t.returned.c>=34 && t.supply.c>=34;
+  if (reduced) return t.returned.c >= kReducedTargetC && t.supply.c >= kReducedTargetC;
   float tolerance = hysteresis ? config_.ready_hysteresis_c : 0;
-  return t.returned.c >= config_.ready_return_min_c - tolerance &&
+  return t.returned.c >= returnMinimum(now, in.tank) - tolerance &&
          t.supply.c - t.returned.c <= config_.target_delta_c + tolerance;
 }
 const Snapshot& CirculationController::tick(uint64_t now, const Inputs& in) {
@@ -229,7 +239,7 @@ const Snapshot& CirculationController::tick(uint64_t now, const Inputs& in) {
       // run_started_ is deliberately unchanged: priming counts toward max runtime.
     }
     // A normal cycle never silently changes into a degraded cycle on sensor loss.
-    if (both && warm(now, in.temperatures, false,out_.review_cycle)) {
+    if (both && warm(now, in, false,out_.review_cycle)) {
       if (!target_tracking_) { target_since_ = now; target_tracking_ = true; }
       if (now - run_started_ >= config_.min_run_ms && now - target_since_ >= config_.stable_ms) {
         stop(now, Reason::TargetReached);
@@ -240,9 +250,9 @@ const Snapshot& CirculationController::tick(uint64_t now, const Inputs& in) {
     return out_;
   }
   out_.degraded = false;
-  bool memorized_warm = ready_memory_ && now - ready_since_ < config_.ready_max_ms && warm(now, in.temperatures, true);
+  bool memorized_warm = ready_memory_ && now - ready_since_ < config_.ready_max_ms && warm(now, in, true);
   if (!memorized_warm) ready_memory_ = false;
-  bool is_warm = memorized_warm || warm(now, in.temperatures, false);
+  bool is_warm = memorized_warm || warm(now, in, false);
   bool cooldown = stopped_once_ && now - stopped_ms_ < config_.min_restart_ms;
   if (!request) {
     state(is_warm ? State::Ready : cooldown ? State::Cooldown : State::Idle, Reason::NoDemand);
@@ -254,7 +264,7 @@ const Snapshot& CirculationController::tick(uint64_t now, const Inputs& in) {
   if(in.request.source==DemandSource::Predicted && !in.comfort_window_open){state(State::Idle,Reason::NoDemand);return out_;}
   if (in.request.source == DemandSource::Hint) { state(State::Idle, Reason::NoDemand); return out_; }
   out_.effective_demand_score = manual ? 1.0f : 0.9f;
-  if ((is_warm || (in.request.source==DemandSource::Predicted && in.review_mode && warm(now,in.temperatures,false,true))) && !diagnostic_request) {
+  if ((is_warm || (in.request.source==DemandSource::Predicted && in.review_mode && warm(now,in,false,true))) && !diagnostic_request) {
     ++out_.counters.blocked_ready;
     state(State::Ready, Reason::WarmLoop); return out_;
   }
@@ -299,6 +309,7 @@ const Snapshot& CirculationController::tick(uint64_t now, const Inputs& in) {
 StartReadiness CirculationController::readiness(uint64_t now,const Inputs& in) const {
   StartReadiness r;
   r.start_source=startSource(now,in);
+  r.effective_return_min_c = returnMinimum(now, in.tank);
   r.fault_latched=latched_ || clock_fault_;
   auto remaining=[now](uint64_t since,uint32_t limit) {
     return now<since ? limit : now-since>=limit ? uint32_t(0) : uint32_t(limit-(now-since));
@@ -326,7 +337,7 @@ StartReadiness CirculationController::readiness(uint64_t now,const Inputs& in) c
   bool over=(supply && in.temperatures.supply.c>=config_.over_temperature_c) ||
             (returned && in.temperatures.returned.c>=config_.over_temperature_c);
   bool ctx_live=now<in.context.expires_ms;
-  r.warm_loop=(ready_memory_ && now>=ready_since_ && now-ready_since_<config_.ready_max_ms && warm(now,in.temperatures,true)) || warm(now,in.temperatures,false);
+  r.warm_loop=(ready_memory_ && now>=ready_since_ && now-ready_since_<config_.ready_max_ms && warm(now,in,true)) || warm(now,in,false);
   // Same normal-manual guard order as tick(); this describes a NEW request now,
   // not a scheduled start. No request is kept waiting when a guard rejects it.
   if(!initialized_)r.manual_block=Reason::Boot;

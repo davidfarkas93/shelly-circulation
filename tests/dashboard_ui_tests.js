@@ -37,3 +37,8 @@ s.start_readiness={manual_block_reason:'MAX_RUNTIME',fault_latched:true};vm.runI
 console.log('PASS adaptive state and away explanation preserve hard-fault messages');
 
 s.last_stop_reason='MAX_RUNTIME';s.pump_running=false;s.fault_code='NONE';s.controller_state='COOLDOWN';s.predictive_start_enabled=true;s.start_readiness={manual_block_reason:'TECHNICAL_INTERVAL',technical_remaining_s:590,automatic_cooldown_remaining_s:590};vm.runInContext('dashboardStatus(status)',ctx);assert.match(nodes.get('pump-reason').textContent,/időkorlátot/);assert.match(nodes.get('pump-next').textContent,/9:50/);assert.match(nodes.get('pump-next-detail').textContent,/komfortablakban/);
+
+s.pump_running=true;s.controller_state='CIRCULATING';s.config.ready_return_min_c=38;
+s.start_readiness={effective_return_min_c:36,cycle_elapsed_s:15,run_remaining_s:165};
+vm.runInContext('dashboardStatus(status)',ctx);
+assert.match(nodes.get('operation-state').textContent,/legalább 36 °C.*legfeljebb 6 °C/);

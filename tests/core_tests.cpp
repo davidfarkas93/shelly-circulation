@@ -362,6 +362,55 @@ void tank_context_removes_cold_pipe_dependency_but_never_creates_demand() {
   CHECK(cold.controller.readiness(cold.now,cold.input).manual_block==Reason::TankCold);
   CHECK(!cold.request(31000,DemandSource::ExternalImmediate).pump_running);
 }
+void tank_adjusts_normal_return_target_and_readiness() {
+  Rig r;
+  r.input.tank={42,0,120000};
+  r.supply=43;
+  CHECK(r.start().pump_running);
+  CHECK(r.controller.readiness(r.now,r.input).effective_return_min_c==36);
+  r.returned=36;
+  r.step(35000);
+  CHECK(r.step(45000).pump_running); // Local drop still exceeds 6 C.
+  r.supply=42;
+  r.step(46000);
+  CHECK(r.step(55999).pump_running);
+  CHECK(r.step(56000).last_stop==Reason::TargetReached);
+  CHECK(r.controller.config().ready_return_min_c==38);
+  r.returned=34; // Both hysteresis limits are inclusive.
+  CHECK(r.step(57000).state==State::Ready);
+  CHECK(r.controller.readiness(r.now,r.input).manual_block==Reason::WarmLoop);
+  CHECK(r.request(58000).reason==Reason::WarmLoop);
+  r.input.tank.c=50;
+  CHECK(r.step(59000).state==State::Cooldown);
+  CHECK(r.controller.readiness(r.now,r.input).effective_return_min_c==38);
+}
+void tank_target_bounds_and_expiry() {
+  Rig r;
+  r.input.tank={40,0,45000};
+  r.supply=40;
+  CHECK(r.start().pump_running);
+  r.returned=34;
+  r.step(35000);
+  CHECK(r.step(45000).pump_running); // Expiry restores 38 before stability completes.
+  CHECK(r.controller.readiness(r.now,r.input).effective_return_min_c==38);
+  r.input.tank={40,46000,100000};
+  r.step(46000);
+  CHECK(r.step(55999).pump_running);
+  CHECK(r.step(56000).last_stop==Reason::TargetReached);
+
+  Rig idle;
+  Config c;
+  c.target_delta_c=10;
+  CHECK(idle.controller.configure(c));
+  idle.input.tank={41,0,100000};
+  idle.supply=40;
+  idle.returned=34;
+  CHECK(idle.request(30000).reason==Reason::WarmLoop);
+  CHECK(idle.controller.readiness(idle.now,idle.input).effective_return_min_c==34);
+  c.ready_return_min_c=32;
+  CHECK(idle.controller.configure(c));
+  CHECK(idle.controller.readiness(idle.now,idle.input).effective_return_min_c==32);
+}
 void unusable_tank_context_falls_back_without_renewing_expiry() {
   for(auto t:{TankTemperature{53,0,30000},TankTemperature{53,30001,330000},
               TankTemperature{std::numeric_limits<float>::quiet_NaN(),0,330000},TankTemperature{91,0,330000},TankTemperature{}}) {
@@ -545,6 +594,7 @@ int main() {
   const std::pair<const char*,std::function<void()>> tests[]={
 #define TEST(fn) {#fn,fn}
     TEST(tank_context_removes_cold_pipe_dependency_but_never_creates_demand),
+    TEST(tank_adjusts_normal_return_target_and_readiness),TEST(tank_target_bounds_and_expiry),
     TEST(unusable_tank_context_falls_back_without_renewing_expiry),TEST(priming_success_stability_and_original_absolute_deadline),
     TEST(priming_can_complete_a_local_cycle_and_only_then_train_warmup),
     TEST(priming_timeout_blocks_manual_spam_without_fault_or_learning),TEST(priming_requires_new_local_measurement_and_ignores_later_tank_updates),

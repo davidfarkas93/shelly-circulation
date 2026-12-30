@@ -1,4 +1,6 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
+const ui=fs.readFileSync('firmware/shelly_bootstrap/EnergyUi.h','utf8');
+assert.match(ui, /<select name="mqtt_install"><option value="false">[^<]+<\/option><option value="true">[^<]+<\/option>/);
 const source=fs.readFileSync('firmware/shelly_bootstrap/EnergyUi.h','utf8').match(/R"JS\(([\s\S]*)\)JS";/)[1];
 class Element{constructor(){this.children=[];this.textContent='';this.value='';this.style={};}replaceChildren(...v){this.children=v;}appendChild(v){this.children.push(v);}}
 const nodes=new Map(),document={getElementById(id){if(!nodes.has(id))nodes.set(id,new Element());return nodes.get(id);},createElement(){return new Element();},querySelector(){return null;}};

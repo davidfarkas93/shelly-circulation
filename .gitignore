@@ -36,3 +36,9 @@ stock_fingerprint.h
 *.log
 
 !tests/fixtures/energy-v1.hex
+
+ReleaseKey.h
+*.der
+*.nvs
+credentials.json
+ha-update.json

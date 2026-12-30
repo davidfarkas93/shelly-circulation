@@ -1,5 +1,6 @@
 #pragma once
 #include "EnergyModel.h"
+#include "UpdatePolicy.h"
 #include "AwayInput.h"
 #include "HygieneLease.h"
 #include "Runtime.h"
@@ -11,10 +12,18 @@
 #include <atomic>
 class EnergyService {
  public:
-  void begin();
+  void begin(bool migration);
   void poll(circulation::Runtime& runtime,bool time_valid,int64_t proxy_utc=0);
   String json();
   String csv();
+  const String& updateRoot() const { return update_root_; }
+  bool installEnabled() const {
+    return updates_ && release::allowedControl(network_.install, network_.tls,
+      !network_.user.isEmpty() && !network_.password.isEmpty(), migration_);
+  }
+  bool readInstall(release::Command& command) {
+    return updates_ && xQueueReceive(updates_, &command, 0) == pdTRUE;
+  }
   bool mqttConnected()const{return connected_.load();}
   uint32_t mqttGeneration()const{return generation_.load();}
   bool publish(const String& topic,const String& payload,int qos,bool retained);
@@ -26,12 +35,15 @@ class EnergyService {
   void importReference(WebServer& server,circulation::Runtime& runtime);
  private:
   struct Message { circulation::EnergyInput kind{};double value=0;int64_t utc=0;uint64_t received_ms=0;uint32_t generation=0;bool away=false,hygiene=false;int64_t session=0;bool fault_ack=false; };
-  struct Network { bool enabled=false,tls=false;String host,user,password;uint16_t port=1883; } network_;
+  struct Network { bool enabled=false,tls=false,install=false;String host,user,password;uint16_t port=1883; } network_;
   circulation::EnergyModel model_{};
   circulation::AwayInput away_{};
   circulation::HygieneLease hygiene_{};
   Preferences preferences_;
   esp_mqtt_client_handle_t client_=nullptr;
+  bool migration_ = false;
+  String update_root_, install_topic_;
+  QueueHandle_t updates_ = nullptr;
   QueueHandle_t queue_=nullptr;
   std::atomic<bool> connected_{false},overflow_{false};
   std::atomic<uint32_t> generation_{0},malformed_{0};

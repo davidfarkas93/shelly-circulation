@@ -98,6 +98,7 @@ struct StartReadiness {
   uint32_t technical_remaining_ms = 0, automatic_remaining_ms = 0;
   uint32_t recovery_remaining_ms = 0, cycle_elapsed_ms = 0, run_remaining_ms = 0;
   uint32_t priming_remaining_ms = 0, priming_retry_remaining_ms = 0;
+  float effective_return_min_c = 0;
   StartSource start_source = StartSource::LocalSupply;
   bool warm_loop = false, fault_latched = false;
 };
@@ -129,7 +130,8 @@ class CirculationController {
   void state(State state, Reason reason);
   void stop(uint64_t now, Reason reason, bool fault = false);
   void setFault(Reason reason, bool latch);
-  bool warm(uint64_t now, const Temperatures& temps, bool hysteresis, bool reduced = false) const;
+  float returnMinimum(uint64_t now, const TankTemperature& tank) const;
+  bool warm(uint64_t now, const Inputs& in, bool hysteresis, bool reduced = false) const;
   StartSource startSource(uint64_t now, const Inputs& inputs) const;
 };
 const char* name(State state);

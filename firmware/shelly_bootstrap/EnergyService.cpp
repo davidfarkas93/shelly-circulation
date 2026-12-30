@@ -1,6 +1,7 @@
 #include "EnergyService.h"
 #include "MqttFaultAck.h"
 #include <LittleFS.h>
+#include <WiFi.h>
 #include <cJSON.h>
 #include <esp_crt_bundle.h>
 #include <ctime>
@@ -19,7 +20,14 @@ String aggregate(const circulation::EnergyAggregate& a){
 }
 const char* resultName(circulation::EnergyInputResult r){using R=circulation::EnergyInputResult;switch(r){case R::Accepted:return "ACCEPTED";case R::NoClock:return "TIME_INVALID";case R::Invalid:return "INVALID";case R::Future:return "FUTURE_TIMESTAMP";case R::Expired:return "STALE_TIMESTAMP";case R::Duplicate:return "DUPLICATE_OR_OUT_OF_ORDER";}return "UNKNOWN";}
 }
-void EnergyService::begin(){
+void EnergyService::begin(bool migration) {
+ migration_=migration;
+ String id=WiFi.macAddress();
+ id.replace(":",""); id.toLowerCase();
+ update_root_="circulation/update/shelly_circulation_"+id;
+ install_topic_=update_root_+"/install";
+ updates_=xQueueCreate(1,sizeof(release::Command));
+
  storage_ok_=LittleFS.exists("/circulation");
  if(storage_ok_){auto file=LittleFS.open("/circulation/energy.bin","r");if(file){auto n=file.size();if(n>record_.size()||file.read(record_.data(),n)!=n||!model_.restore(record_.data(),n))fallback_=true;
  else if(n>=8&&record_[4]==1&&!LittleFS.exists("/circulation/energy-v1.bin")){auto backup=LittleFS.open("/circulation/energy-v1.bin","w");bool ok=backup&&backup.write(record_.data(),n)==n;if(backup){backup.flush();backup.close();}if(!ok)storage_ok_=false;}file.close();}}
@@ -27,7 +35,7 @@ void EnergyService::begin(){
  network_store_ok_=preferences_.begin("circ-energy-net",false);
  if(network_store_ok_){auto text=preferences_.getString("config","");auto doc=cJSON_Parse(text.c_str());if(doc){
   auto value=[&](const char* k){return cJSON_GetObjectItemCaseSensitive(doc,k);};
-  network_.enabled=cJSON_IsTrue(value("enabled"));network_.tls=cJSON_IsTrue(value("tls"));
+  network_.install=cJSON_IsTrue(value("install"));network_.enabled=cJSON_IsTrue(value("enabled"));network_.tls=cJSON_IsTrue(value("tls"));
   auto textValue=[&](const char* key,String& target){auto item=value(key);if(cJSON_IsString(item))target=item->valuestring;};
   textValue("host",network_.host);textValue("user",network_.user);textValue("password",network_.password);
   if(cJSON_IsNumber(value("port"))&&value("port")->valueint>0&&value("port")->valueint<=65535)network_.port=value("port")->valueint;
@@ -55,6 +63,7 @@ bool EnergyService::startNetwork(){
 }
 void EnergyService::event(int32_t id,esp_mqtt_event_handle_t e){
  if(id==MQTT_EVENT_CONNECTED){
+  if(installEnabled())esp_mqtt_client_subscribe(client_,install_topic_.c_str(),0);
   connected_=true;
   for(auto topic:{"circulation/input/tank_temperature","circulation/input/dhw_heating","circulation/input/dhw_demand","circulation/input/away","circulation/input/hygiene"})esp_mqtt_client_subscribe(client_,topic,1);
   esp_mqtt_client_subscribe(client_,circulation::kFaultAckTopic,0);
@@ -66,6 +75,14 @@ void EnergyService::event(int32_t id,esp_mqtt_event_handle_t e){
   incoming_size_=expected_size_=0;incoming_away_=false;incoming_hygiene_=false;incoming_fault_ack_=false;incoming_retained_=e->retain;
   if(e->total_data_len<=0||size_t(e->total_data_len)>=incoming_.size()){++malformed_;return;}
   String topic;topic.reserve(e->topic_len);for(int i=0;i<e->topic_len;++i)topic+=e->topic[i];
+  if(topic==install_topic_){
+    release::Command command;
+    if(installEnabled() && connected_ &&
+       command.capture(e->data,e->data_len,e->total_data_len,e->retain,e->dup,
+                       generation_.load(),circulation::Runtime::nowMs()))
+      xQueueSend(updates_,&command,0);
+    return;
+  }
   if(topic=="circulation/input/tank_temperature")incoming_kind_=circulation::EnergyInput::Tank;
   else if(topic=="circulation/input/dhw_heating")incoming_kind_=circulation::EnergyInput::Heating;
   else if(topic=="circulation/input/dhw_demand")incoming_kind_=circulation::EnergyInput::Demand;
@@ -159,7 +176,7 @@ String EnergyService::json(){
  j+=",\"model\":{\"natural_kw\":"+(estimate.available?String(estimate.natural_kw,4):String("null"))+",\"extra_kw\":"+(estimate.available?String(estimate.extra_kw,4):String("null"))+",\"uncertainty_kw\":"+(estimate.available?String(estimate.uncertainty_kw,4):String("null"))+",\"quality\":"+String(estimate.quality,3)+",\"temperature_band\":"+String(estimate.band)+",\"accepted_windows\":"+String(d.accepted_windows)+",\"rejected_windows\":"+String(d.rejected_windows)+",\"algorithm\":\"LONG_COOLING_REGRESSION\",\"segments\":"+String(estimate.fit.count)+",\"historical_segments\":"+String(estimate.fit.historical)+",\"independent_days\":"+String(estimate.fit.days)+",\"exposure_s\":"+number(estimate.fit.exposure_s)+",\"pump_exposure_s\":"+number(estimate.fit.pump_s)+",\"min_pump_fraction\":"+String(estimate.fit.min_fraction,3)+",\"max_pump_fraction\":"+String(estimate.fit.max_fraction,3)+",\"baseline_c_h\":"+(estimate.fit.available?String(estimate.fit.baseline_c_h,4):String("null"))+",\"extra_c_h\":"+(estimate.fit.available?String(estimate.fit.extra_c_h,4):String("null"))+",\"reference_temp_c\":"+String(estimate.fit.reference_c,2)+",\"legacy_windows_discarded\":"+String(d.legacy_windows)+"}";
  j+=",\"config\":{\"tank_litres\":"+String(c.tank_litres,1)+",\"efficiency\":"+String(c.efficiency,3)+",\"gas_kwh_m3\":"+String(c.gas_kwh_m3,3)+",\"ttl_s\":"+String(c.ttl_s)+",\"settle_s\":"+String(c.settle_s)+",\"off_window_s\":"+String(c.off_window_s)+",\"on_window_s\":"+String(c.on_window_s)+",\"long_window_s\":"+String(c.long_window_s)+",\"max_window_s\":"+String(c.max_window_s)+",\"min_windows\":"+String(c.min_windows)+",\"enabled\":"+truth(c.enabled)+",\"allow_unverified\":"+truth(c.allow_unverified);
  j+=",\"sensor_resolution_c\":"+String(c.sensor_resolution_c,3);
- j+=",\"mqtt_enabled\":"+String(truth(network_.enabled))+",\"mqtt_host\":"+quoted(network_.host)+",\"mqtt_port\":"+String(network_.port)+",\"mqtt_tls\":"+truth(network_.tls)+",\"mqtt_username\":"+quoted(network_.user)+",\"mqtt_password_set\":"+truth(!network_.password.isEmpty())+"}";
+ j+=",\"mqtt_enabled\":"+String(truth(network_.enabled))+",\"mqtt_host\":"+quoted(network_.host)+",\"mqtt_port\":"+String(network_.port)+",\"mqtt_install\":"+truth(network_.install)+",\"mqtt_tls\":"+truth(network_.tls)+",\"mqtt_username\":"+quoted(network_.user)+",\"mqtt_password_set\":"+truth(!network_.password.isEmpty())+"}";
  j+=",\"inputs\":{";unsigned index=0;for(auto k:{circulation::EnergyInput::Tank,circulation::EnergyInput::Heating,circulation::EnergyInput::Demand}){if(index++)j+=',';const auto& v=model_.input(k);j+=quoted(k==circulation::EnergyInput::Tank?"tank_temperature":k==circulation::EnergyInput::Heating?"dhw_heating":"dhw_demand")+":{\"value\":"+(v.seen?String(v.value,2):String("null"))+",\"timestamp\":"+(v.seen?number(v.utc):String("null"))+",\"fresh\":"+truth(model_.fresh(k,now,calendar))+"}";}j+="}";
  j+=",\"total\":"+aggregate(d.total)+",\"days\":[";bool comma=false;for(const auto& p:d.days)if(p.key){if(comma)j+=',';comma=true;j+="{\"key\":"+String(p.key)+",\"values\":"+aggregate(p.values)+"}";}j+="],\"months\":[";comma=false;for(const auto& p:d.months)if(p.key){if(comma)j+=',';comma=true;j+="{\"key\":"+String(p.key)+",\"values\":"+aggregate(p.values)+"}";}j+="],\"cooling\":[";
  j+="],\"collection\":{\"state\":"+quoted(model_.collectionStatus())+",\"duration_s\":"+String(model_.windowDurationS())+",\"pump_s\":"+String(model_.windowPumpS())+",\"target_s\":"+String(c.long_window_s)+",\"max_s\":"+String(c.max_window_s)+"}";
@@ -180,19 +197,22 @@ void EnergyService::configure(WebServer& server,circulation::Runtime& runtime){
  auto numeric=[&](const char* key,float& v){if(!server.hasArg(key))return;char* end=nullptr;auto text=server.arg(key);float n=strtof(text.c_str(),&end);if(text.isEmpty()||!end||*end||!std::isfinite(n))valid=false;else v=n;};
  auto integer=[&](const char* key,uint32_t& v){float n=float(v);numeric(key,n);if(n<0||n>86400||std::floor(n)!=n)valid=false;else v=uint32_t(n);};
  auto boolean=[&](const char* key,bool& v){if(!server.hasArg(key))return;auto text=server.arg(key);if(text!="true"&&text!="false")valid=false;else v=text=="true";};
- for(int i=0;i<server.args();++i){String key=server.argName(i);bool known=false;for(auto k:{"token","tank_litres","efficiency","gas_kwh_m3","sensor_resolution_c","ttl_s","settle_s","off_window_s","on_window_s","long_window_s","max_window_s","min_windows","enabled","allow_unverified","mqtt_enabled","mqtt_host","mqtt_port","mqtt_tls","mqtt_username","mqtt_password"})known|=key==k;if(!known)valid=false;}
- numeric("tank_litres",c.tank_litres);numeric("efficiency",c.efficiency);numeric("gas_kwh_m3",c.gas_kwh_m3);numeric("sensor_resolution_c",c.sensor_resolution_c);integer("ttl_s",c.ttl_s);integer("settle_s",c.settle_s);integer("off_window_s",c.off_window_s);integer("on_window_s",c.on_window_s);integer("long_window_s",c.long_window_s);integer("max_window_s",c.max_window_s);integer("min_windows",c.min_windows);boolean("enabled",c.enabled);boolean("allow_unverified",c.allow_unverified);boolean("mqtt_enabled",net.enabled);boolean("mqtt_tls",net.tls);
+ for(int i=0;i<server.args();++i){String key=server.argName(i);bool known=false;for(auto k:{"token","tank_litres","efficiency","gas_kwh_m3","sensor_resolution_c","ttl_s","settle_s","off_window_s","on_window_s","long_window_s","max_window_s","min_windows","enabled","allow_unverified","mqtt_enabled","mqtt_host","mqtt_port","mqtt_tls","mqtt_install","mqtt_username","mqtt_password"})known|=key==k;if(!known)valid=false;}
+ numeric("tank_litres",c.tank_litres);numeric("efficiency",c.efficiency);numeric("gas_kwh_m3",c.gas_kwh_m3);numeric("sensor_resolution_c",c.sensor_resolution_c);integer("ttl_s",c.ttl_s);integer("settle_s",c.settle_s);integer("off_window_s",c.off_window_s);integer("on_window_s",c.on_window_s);integer("long_window_s",c.long_window_s);integer("max_window_s",c.max_window_s);integer("min_windows",c.min_windows);boolean("enabled",c.enabled);boolean("allow_unverified",c.allow_unverified);boolean("mqtt_enabled",net.enabled);boolean("mqtt_tls",net.tls);boolean("mqtt_install",net.install);
  if(server.hasArg("mqtt_host"))net.host=server.arg("mqtt_host");if(server.hasArg("mqtt_username"))net.user=server.arg("mqtt_username");uint32_t port=net.port;integer("mqtt_port",port);if(port<1||port>65535)valid=false;else net.port=port;
  if(net.host!=network_.host||net.user!=network_.user)net.password="";
  if(server.hasArg("mqtt_password")&&!server.arg("mqtt_password").isEmpty())net.password=server.arg("mqtt_password");
+ if(net.install && (!net.enabled || !net.tls || net.user.isEmpty() || net.password.isEmpty() || migration_)){
+   server.send(400,"text/plain; charset=utf-8","A távoli telepítéshez hitelesített MQTT és TLS szükséges a normál firmware-ben.");return;
+ }
  if(net.host.length()>128||net.user.length()>128||net.password.length()>128||(net.enabled&&net.host.isEmpty()))valid=false;
  for(size_t i=0;i<net.host.length();++i){char ch=net.host[i];if(!((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||(ch>='0'&&ch<='9')||ch=='.'||ch=='-'))valid=false;}
  if(!valid||!circulation::validEnergyConfig(c)){server.send(400,"text/plain; charset=utf-8","Hibás vagy ismeretlen energiabeállítás.");return;}
  auto now=circulation::Runtime::nowMs();auto status=runtime.status();if(!storage_ok_||!network_store_ok_||status.controller.pump_running||status.maintenance_acknowledged||(last_write_&&now-last_write_<10000)){server.send(409,"text/plain; charset=utf-8","Nem menthető: futó pumpa, tárolóhiba vagy 10 s íráskorlát.");return;}
  std::unique_ptr<uint8_t[]> backup(new(std::nothrow) uint8_t[record_.size()]);if(!backup){server.send(503,"text/plain","Nincs elegendő memória.");return;}auto old_size=model_.encode(backup.get(),record_.size());if(!old_size||!runtime.maintenance(true)){runtime.maintenance(false);server.send(503,"text/plain","A karbantartási szünet nincs visszaigazolva.");return;}
- bool network_changed=net.enabled!=network_.enabled||net.tls!=network_.tls||net.host!=network_.host||net.port!=network_.port||net.user!=network_.user||net.password!=network_.password;
+ bool network_changed=net.install!=network_.install||net.enabled!=network_.enabled||net.tls!=network_.tls||net.host!=network_.host||net.port!=network_.port||net.user!=network_.user||net.password!=network_.password;
  bool saved=model_.configure(c)&&save();
- if(saved&&network_changed){String text="{\"enabled\":"+String(truth(net.enabled))+",\"tls\":"+truth(net.tls)+",\"host\":"+quoted(net.host)+",\"user\":"+quoted(net.user)+",\"password\":"+quoted(net.password)+",\"port\":"+String(net.port)+"}";saved=preferences_.putString("config",text)==text.length();}
+ if(saved&&network_changed){String text="{\"install\":"+String(truth(net.install))+",\"enabled\":"+truth(net.enabled)+",\"tls\":"+truth(net.tls)+",\"host\":"+quoted(net.host)+",\"user\":"+quoted(net.user)+",\"password\":"+quoted(net.password)+",\"port\":"+String(net.port)+"}";saved=preferences_.putString("config",text)==text.length();}
  if(!saved){model_.restore(backup.get(),old_size);save();runtime.maintenance(false);server.send(500,"text/plain; charset=utf-8","A mentés nem sikerült; a korábbi beállítást megtartottam.");return;}
  if(network_changed){if(client_){if(connected_)esp_mqtt_client_publish(client_,"circulation/availability","offline",0,1,1);esp_mqtt_client_stop(client_);esp_mqtt_client_destroy(client_);client_=nullptr;}network_=net;model_.invalidateInputs();startNetwork();}
  runtime.maintenance(false);server.send(200,"text/plain; charset=utf-8","Energiabeállítások mentve. A pumpavezérlés változatlan.");
