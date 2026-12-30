@@ -6,6 +6,12 @@ Custom firmware for a domestic hot water circulation pump on a **Shelly 1 Gen4**
 
 This is an independent project. The automated checks cover software behavior and firmware image layout. They do not validate a physical installation.
 
+## Circulation temperature
+
+With the default settings, a fresh tank reading of 40 °C sets the normal return target to 34 °C. At 42 °C the target is 36 °C, and at 44 °C or above it stays at 38 °C. The controller subtracts the configured temperature difference from the tank reading, limits the reduction to 34 °C and never exceeds the configured return target. The local supply must also be within the configured difference above the return.
+
+A fresh tank reading below the start minimum (40 °C by default) still blocks normal starts. If the tank reading is missing, expired, invalid or below that minimum, the controller uses the configured return target, even mid-cycle.
+
 ## Run the offline tests
 
 Use Clang with AddressSanitizer and UndefinedBehaviorSanitizer, Python 3 and Node.js. CI uses Node 26.13.1.

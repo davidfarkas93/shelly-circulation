@@ -189,6 +189,7 @@ void handleControllerStatus() {
   json += ",\"cycle_elapsed_s\":"+String(ready.cycle_elapsed_ms/1000)+",\"run_remaining_s\":"+String(seconds(ready.run_remaining_ms));
   json += ",\"warm_loop\":"+String(ready.warm_loop?"true":"false")+",\"fault_latched\":"+String(ready.fault_latched?"true":"false");
   json += ",\"supply_min_c\":"+String(cfg.supply_min_c,1)+",\"ready_return_min_c\":"+String(cfg.ready_return_min_c,1);
+  json += ",\"effective_return_min_c\":"+String(ready.effective_return_min_c,2);
   json += ",\"next_scheduled_start\":null,\"mode\":\""+String(cfg.predictive_enabled?"ADAPTIVE_COMFORT":"MANUAL_DEMAND")+"\"}";
   json += ",\"events\":[";
   for (uint32_t i=0;i<status.log_count;++i) {
