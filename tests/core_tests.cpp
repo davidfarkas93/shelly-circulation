@@ -209,17 +209,17 @@ void prediction_cannot_self_train_or_start_in_v1() {
 void configuration_and_record_integrity() {
   Config c; CHECK(validConfig(c)); c.max_run_ms=kHardMaxRunMs+1; CHECK(!validConfig(c)); c={};
   auto record=encodeConfig(c); Config restored; restored.target_delta_c=12;
-  CHECK(record.size==92); CHECK(decodeConfig(record.bytes.data(),record.size,restored)); CHECK(restored.target_delta_c==6);
+  CHECK(record.size==96); CHECK(decodeConfig(record.bytes.data(),record.size,restored)); CHECK(restored.target_delta_c==6);
   for(size_t i=0;i<record.size;++i) {
     auto corrupt=record; corrupt.bytes[i]^=0x01;
     CHECK(!decodeConfig(corrupt.bytes.data(),corrupt.size,restored));
   }
   for(size_t size=0;size<record.size;++size) CHECK(!decodeConfig(record.bytes.data(),size,restored));
   Counters counters; counters.runtime_total_ms=uint64_t(1)<<40; counters.warmup_ms[0]=12345; counters.warmup_count=1; counters.warmup_cursor=1;
-  record=encodeCounters(counters); Counters loaded; CHECK(record.size==172);
+  record=encodeCounters(counters); Counters loaded; CHECK(record.size==188);
   CHECK(decodeCounters(record.bytes.data(),record.size,loaded)); CHECK(loaded.runtime_total_ms==counters.runtime_total_ms);
   CirculationController controller; controller.restoreCounters(loaded); CHECK(controller.snapshot().average_warmup_ms==12345);
-  record.bytes[4]=3; CHECK(!decodeCounters(record.bytes.data(),record.size,loaded));
+  record.bytes[4]=4; CHECK(!decodeCounters(record.bytes.data(),record.size,loaded));
 }
 void flash_wear_rate_limit() {
   WriteLimiter limiter(300000); unsigned writes=0;
@@ -362,54 +362,188 @@ void tank_context_removes_cold_pipe_dependency_but_never_creates_demand() {
   CHECK(cold.controller.readiness(cold.now,cold.input).manual_block==Reason::TankCold);
   CHECK(!cold.request(31000,DemandSource::ExternalImmediate).pump_running);
 }
-void tank_adjusts_normal_return_target_and_readiness() {
+void tank_never_reduces_normal_comfort() {
   Rig r;
-  r.input.tank={42,0,120000};
-  r.supply=43;
-  CHECK(r.start().pump_running);
-  CHECK(r.controller.readiness(r.now,r.input).effective_return_min_c==36);
-  r.returned=36;
-  r.step(35000);
-  CHECK(r.step(45000).pump_running); // Local drop still exceeds 6 C.
-  r.supply=42;
-  r.step(46000);
-  CHECK(r.step(55999).pump_running);
-  CHECK(r.step(56000).last_stop==Reason::TargetReached);
-  CHECK(r.controller.config().ready_return_min_c==38);
-  r.returned=34; // Both hysteresis limits are inclusive.
-  CHECK(r.step(57000).state==State::Ready);
-  CHECK(r.controller.readiness(r.now,r.input).manual_block==Reason::WarmLoop);
-  CHECK(r.request(58000).reason==Reason::WarmLoop);
-  r.input.tank.c=50;
-  CHECK(r.step(59000).state==State::Cooldown);
-  CHECK(r.controller.readiness(r.now,r.input).effective_return_min_c==38);
-}
-void tank_target_bounds_and_expiry() {
-  Rig r;
-  r.input.tank={40,0,45000};
+  r.input.tank={40,0,120000};
   r.supply=40;
-  CHECK(r.start().pump_running);
   r.returned=34;
-  r.step(35000);
-  CHECK(r.step(45000).pump_running); // Expiry restores 38 before stability completes.
+  CHECK(r.start().pump_running);
   CHECK(r.controller.readiness(r.now,r.input).effective_return_min_c==38);
-  r.input.tank={40,46000,100000};
-  r.step(46000);
-  CHECK(r.step(55999).pump_running);
-  CHECK(r.step(56000).last_stop==Reason::TargetReached);
+  CHECK(r.step(55000).pump_running);
+  r.returned=38;
+  r.supply=44;
+  r.step(56000);
+  CHECK(r.step(65999).pump_running);
+  CHECK(r.step(66000).last_stop==Reason::TargetReached);
+  r.returned=36;
+  CHECK(r.step(67000).state==State::Ready);
+  r.returned=35;
+  CHECK(r.step(68000).state==State::Cooldown);
+}
 
-  Rig idle;
-  Config c;
-  c.target_delta_c=10;
-  CHECK(idle.controller.configure(c));
-  idle.input.tank={41,0,100000};
-  idle.supply=40;
-  idle.returned=34;
-  CHECK(idle.request(30000).reason==Reason::WarmLoop);
-  CHECK(idle.controller.readiness(idle.now,idle.input).effective_return_min_c==34);
-  c.ready_return_min_c=32;
-  CHECK(idle.controller.configure(c));
-  CHECK(idle.controller.readiness(idle.now,idle.input).effective_return_min_c==32);
+struct ThermalRig : Rig {
+  explicit ThermalRig(bool active=true, uint32_t limit=600000) {
+    Config cfg;
+    cfg.thermal_control=active;
+    cfg.predictive_enabled=true;
+    cfg.max_run_ms=limit;
+    CHECK(controller.configure(cfg));
+    input.comfort_window_open=true;
+    supply=40;
+  }
+  uint64_t start_ms=0;
+  void begin(DemandSource source=DemandSource::Predicted,float initial=33) {
+    start_ms=now ? now+600000 : 30000;
+    input.tank={40,start_ms,start_ms+300000};
+    returned=initial;
+    CHECK(request(start_ms,source).pump_running);
+  }
+  const Snapshot& sample(unsigned seconds,float temp=35) {
+    returned=temp;
+    if(seconds==300)input.tank={40,start_ms+300000,start_ms+600000};
+    return step(start_ms+seconds*1000);
+  }
+  void through(unsigned seconds,float temp=35) {
+    for(unsigned t=10;t<=seconds;t+=10)CHECK(sample(t,temp).pump_running);
+  }
+};
+
+void thermal_upgrade_defaults_to_observation() {
+  // Synthetic v3 configuration with predictive starts already enabled.
+  const uint8_t legacy[]={67,82,73,67,3,0,0,0,152,58,0,0,192,39,9,0,192,39,9,0,48,117,0,0,16,39,0,0,48,117,0,0,192,39,9,0,16,39,0,0,48,117,0,0,0,0,32,66,0,0,192,64,0,0,24,66,0,0,0,64,0,0,150,66,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,96,234,0,0,1,0,0,0,124,255,141,234};
+  Config cfg;
+  cfg.thermal_control=true;
+  CHECK(decodeConfig(legacy,sizeof(legacy),cfg));
+  CHECK(cfg.predictive_enabled && cfg.max_run_ms==600000 && !cfg.thermal_control);
+  CHECK(!Config{}.thermal_control);
+}
+
+void thermal_minute_and_stability_boundaries() {
+  ThermalLimit detector;
+  float trend=0;
+  detector.begin(33);
+  for(unsigned ms=2000;ms<450000;ms+=2000)
+    CHECK(!detector.update(ms,38,35,true,false,trend));
+  CHECK(!detector.update(450000,38,35.5f,true,false,trend));
+  CHECK(trend==0.5f);
+  CHECK(!detector.update(479999,38,35.5f,true,false,trend));
+  CHECK(detector.update(480000,38,35.5f,true,false,trend));
+  CHECK(!detector.update(480001,37,35.5f,true,false,trend));
+  CHECK(!detector.update(490000,38,35.5f,true,false,trend));
+  CHECK(!detector.update(510000,38,35,true,false,trend));
+  CHECK(trend==-0.5f);
+  CHECK(detector.update(520000,38,35,true,false,trend));
+  CHECK(!detector.update(560000,38,35,true,false,trend));
+  CHECK(std::isnan(trend));
+
+  detector.begin(33);
+  for(unsigned ms=10000;ms<=400000;ms+=10000)
+    CHECK(!detector.update(ms,38,35,true,false,trend));
+  CHECK(!detector.update(420000,38,36,true,false,trend));
+  CHECK(!detector.update(440000,38,36,true,false,trend));
+  CHECK(!detector.update(470000,38,36,true,false,trend));
+  CHECK(trend==0.5f); // Interpolated baseline at 410 s.
+  CHECK(!detector.update(480000,38,36,true,false,trend));
+  CHECK(!detector.update(490000,38,36,false,false,trend));
+  CHECK(!detector.update(500000,38,36,true,false,trend));
+  CHECK(!detector.update(520000,38,36,true,false,trend));
+  CHECK(detector.update(530000,38,36,true,false,trend));
+}
+
+void thermal_synthetic_replay() {
+  // Synthetic 10 s traces matching the three reported decision times.
+  for(bool active:{false,true}) {
+    ThermalRig r(active);
+    for(unsigned expected:{480,480,520}) {
+      r.begin();
+      for(unsigned t=10;t<expected;t+=10) {
+        const auto& s=r.sample(t,expected==520 && t<430 ? 34 : 35);
+        CHECK(s.pump_running && !s.thermal_proposal_ms);
+      }
+      auto decision=r.sample(expected);
+      CHECK(decision.return_trend_c==0);
+      if(active) {
+        CHECK(decision.last_stop==Reason::ThermalLimitReached);
+        CHECK(decision.state==State::Cooldown && !decision.pump_running);
+        CHECK(decision.last_cycle_ms==expected*1000 && !decision.thermal_proposal_ms);
+        CHECK(decision.counters.timeout_cycles==0 && decision.fault==Reason::NoDemand);
+        CHECK(decision.thermalWarning()==(expected==520));
+      } else {
+        CHECK(decision.pump_running && decision.thermal_proposal_ms==expected*1000);
+        for(unsigned t=expected+10;t<600;t+=10)CHECK(r.sample(t).thermal_proposal_ms==expected*1000);
+        auto end=r.sample(600);
+        CHECK(end.last_stop==Reason::MaxRuntime && end.thermal_proposal_ms==expected*1000);
+        CHECK((end.fault==Reason::MaxRuntime)==(expected==520));
+        CHECK(!end.thermalWarning());
+      }
+    }
+    auto counts=r.controller.snapshot().counters;
+    CHECK(!counts.successful_cycles && !counts.warmup_count);
+    CHECK(counts.thermal_cycles==(active?3:0) && counts.thermal_proposals==(active?0:3));
+    if(active) {
+      r.begin();
+      r.sample(10,38);
+      auto success=r.sample(20,38);
+      CHECK(success.last_stop==Reason::TargetReached && !success.thermal_streak);
+    }
+  }
+}
+
+void thermal_guards_and_priority() {
+  for(auto source:{DemandSource::Manual,DemandSource::ExternalImmediate}) {
+    ThermalRig r;
+    r.begin(source);
+    r.through(590);
+    CHECK(r.sample(600).last_stop==Reason::MaxRuntime);
+  }
+  ThermalRig short_run(true,540000);
+  short_run.begin();
+  short_run.through(530);
+  CHECK(short_run.sample(540).last_stop==Reason::MaxRuntime);
+  for(unsigned test=0;test<9;++test) {
+    ThermalRig r;
+    r.begin(DemandSource::Predicted,test==0?33.1f:33);
+    r.through(470);
+    float temp=35;
+    switch(test) {
+      case 0: break; // less than 2 C rise
+      case 1: r.supply=37.9f;break;
+      case 2: r.supply=40.1f;break;
+      case 3: temp=34.9f;r.supply=39;break;
+      case 4: r.input.tank.c=39.9f;break;
+      case 5: r.input.tank.valid_until_ms=r.start_ms+480000;break;
+      case 6: temp=35.6f;break;
+      case 7: r.input.operator_stop=true;break;
+      case 8: r.fresh=false;r.input.temperatures.returned.error=SensorError::Crc;break;
+    }
+    auto s=r.sample(480,temp);
+    if(test==7)CHECK(s.last_stop==Reason::ManualStop);
+    else if(test==8)CHECK(s.last_stop==Reason::Sensors);
+    else CHECK(s.pump_running);
+    CHECK(!s.counters.thermal_cycles);
+  }
+  ThermalRig rising;
+  rising.begin();
+  rising.through(440,37.5f);
+  for(unsigned t=450;t<=480;t+=10)CHECK(rising.sample(t,37.75f).pump_running);
+  CHECK(rising.sample(490,38).pump_running);
+  CHECK(rising.sample(500,38).last_stop==Reason::TargetReached);
+
+  ThermalRig cached;
+  cached.begin();
+  cached.through(470);
+  cached.fresh=false;
+  CHECK(cached.sample(480).pump_running);
+  cached.fresh=true;
+  CHECK(cached.sample(490).last_stop==Reason::ThermalLimitReached);
+
+  ThermalRig observe(false);
+  observe.begin();
+  observe.through(480);
+  CHECK(observe.sample(490,38).pump_running);
+  auto success=observe.sample(500,38);
+  CHECK(success.last_stop==Reason::TargetReached && success.thermal_proposal_ms==480000);
+  CHECK(success.counters.successful_cycles==1 && success.counters.thermal_proposals==1);
 }
 void unusable_tank_context_falls_back_without_renewing_expiry() {
   for(auto t:{TankTemperature{53,0,30000},TankTemperature{53,30001,330000},
@@ -537,11 +671,11 @@ void predictive_clock_sensor_fault_and_absolute_limit_remain_enforced(){
 void deployed_config_and_counters_migrate_without_enabling_prediction(){
  const uint8_t config[]={67,82,73,67,2,0,0,0,152,58,0,0,64,126,5,0,192,39,9,0,48,117,0,0,16,39,0,0,48,117,0,0,192,39,9,0,16,39,0,0,48,117,0,0,0,0,32,66,0,0,192,64,0,0,24,66,0,0,0,64,0,0,150,66,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,200,175,0,0,148,156,167,129};Config cfg;
  CHECK(decodeConfig(config,sizeof(config),cfg));CHECK(cfg.max_run_ms==360000&&cfg.priming_max_ms==45000);CHECK(!cfg.predictive_enabled);
- cfg.predictive_enabled=true;auto record=encodeConfig(cfg);Config restored;
- CHECK(decodeConfig(record.bytes.data(),record.size,restored));CHECK(restored.predictive_enabled&&restored.priming_max_ms==45000);
+ CHECK(!cfg.thermal_control);cfg.thermal_control=true;cfg.predictive_enabled=true;auto record=encodeConfig(cfg);Config restored;
+ CHECK(decodeConfig(record.bytes.data(),record.size,restored));CHECK(restored.thermal_control&&restored.predictive_enabled&&restored.priming_max_ms==45000);
  const uint8_t counters[]={84,65,84,83,1,0,0,0,5,0,0,0,0,0,0,0,48,182,10,0,0,0,0,0,5,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,235,52,33,154};Counters values;
  CHECK(decodeCounters(counters,sizeof(counters),values));CHECK(values.starts_total==5&&values.runtime_total_ms==702000&&values.predictive_starts==0);
- values.predictive_starts=7;record=encodeCounters(values);Counters loaded;CHECK(decodeCounters(record.bytes.data(),record.size,loaded));CHECK(loaded.predictive_starts==7&&loaded.starts_total==5);
+ values.thermal_cycles=3;values.thermal_proposals=5;values.predictive_starts=7;record=encodeCounters(values);Counters loaded;CHECK(decodeCounters(record.bytes.data(),record.size,loaded));CHECK(loaded.thermal_cycles==3&&loaded.thermal_proposals==5&&loaded.predictive_starts==7&&loaded.starts_total==5);
 }
 
 void automatic_timeout_retries_are_bounded_and_success_resets_streak(){
@@ -594,7 +728,8 @@ int main() {
   const std::pair<const char*,std::function<void()>> tests[]={
 #define TEST(fn) {#fn,fn}
     TEST(tank_context_removes_cold_pipe_dependency_but_never_creates_demand),
-    TEST(tank_adjusts_normal_return_target_and_readiness),TEST(tank_target_bounds_and_expiry),
+    TEST(tank_never_reduces_normal_comfort),TEST(thermal_upgrade_defaults_to_observation),
+    TEST(thermal_minute_and_stability_boundaries),TEST(thermal_synthetic_replay),TEST(thermal_guards_and_priority),
     TEST(unusable_tank_context_falls_back_without_renewing_expiry),TEST(priming_success_stability_and_original_absolute_deadline),
     TEST(priming_can_complete_a_local_cycle_and_only_then_train_warmup),
     TEST(priming_timeout_blocks_manual_spam_without_fault_or_learning),TEST(priming_requires_new_local_measurement_and_ignores_later_tank_updates),

@@ -8,9 +8,17 @@ This is an independent project. The automated checks cover software behavior and
 
 ## Circulation temperature
 
-With the default settings, a fresh tank reading of 40 °C sets the normal return target to 34 °C. At 42 °C the target is 36 °C, and at 44 °C or above it stays at 38 °C. The controller subtracts the configured temperature difference from the tank reading, limits the reduction to 34 °C and never exceeds the configured return target. The local supply must also be within the configured difference above the return.
+Normal comfort defaults to a return of at least 38 °C and a supply minus return difference of at most 6 °C for 10 seconds. Saved calibration and minimum runtime still apply. The tank no longer lowers the normal target. A fresh tank reading below the configured start minimum still blocks normal starts.
 
-A fresh tank reading below the start minimum (40 °C by default) still blocks normal starts. If the tank reading is missing, expired, invalid or below that minimum, the controller uses the configured return target, even mid-cycle.
+**Observation is the default.** Only normal automatic comfort windows configured for 600 seconds qualify. Manual, external, review, hygiene, diagnostic and shorter cycles keep their own rules. At 480 seconds or later, the controller checks for 30 continuous seconds of all the following conditions. Evidence can accumulate before minute eight.
+
+- Supply at least 38 °C, return at least 35 °C and supply minus return between 0 and 5 °C.
+- Return at least 2 °C above its starting value, with no more than 0.5 °C change in either direction over one minute. The controller interpolates between timestamped readings. Above 37.5 °C, a rise since the previous conversion or over the minute defers the stop.
+- Fresh tank reading of at least 40 °C. Normal target stability, hard limits and safety checks take priority.
+
+In observation mode the dashboard and Home Assistant show the first proposed stop time in seconds from startup of the cycle (`thermal_proposal_s`) alongside the actual `last_stop_reason`. The time and one-minute change (`return_trend_c`) remain available until the next start or reboot. The normal target (`effective_return_min_c`) remains distinct from the 35 °C fallback floor. Observation leaves the timeout counter and three-timeout latch in force.
+
+After validation, **Vezérlési beállítások → Hőkorlát 10 perces komfortciklusban** allows explicit activation. An actual `THERMAL_LIMIT_REACHED` stop enters cooldown, breaks the timeout streak and contributes neither a comfort success nor a warmup sample. Three consecutive qualifying cycles ending this way raise a separate `thermal_warning` without locking the pump. Another outcome on a qualifying cycle or a reboot clears the streak. Proposal and actual stop totals use the existing periodic counter storage.
 
 ## Run the offline tests
 

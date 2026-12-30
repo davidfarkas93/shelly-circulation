@@ -42,3 +42,19 @@ s.pump_running=true;s.controller_state='CIRCULATING';s.config.ready_return_min_c
 s.start_readiness={effective_return_min_c:36,cycle_elapsed_s:15,run_remaining_s:165};
 vm.runInContext('dashboardStatus(status)',ctx);
 assert.match(nodes.get('operation-state').textContent,/legalább 36 °C.*legfeljebb 6 °C/);
+
+s.config.thermal_control=false;
+s.start_readiness.effective_return_min_c=38;
+s.return_trend_c=0.25;s.thermal_proposal_s=520;s.thermal_proposals=1;
+vm.runInContext('dashboardStatus(status)',ctx);
+assert.match(nodes.get('thermal-status').textContent,/megfigyelése.*38 °C.*0,25 °C.*8:40/);
+s.config.thermal_control=true;s.pump_running=false;s.controller_state='COOLDOWN';
+s.last_stop_reason='THERMAL_LIMIT_REACHED';s.thermal_streak=3;s.thermal_warning=true;
+s.thermal_proposal_s=null;s.return_trend_c=null;
+vm.runInContext('dashboardStatus(status)',ctx);
+assert.match(nodes.get('pump-last-stop').textContent,/Hőkorlát miatt/);
+assert.match(nodes.get('thermal-status').textContent,/Sorozat 3.*Ismétlődő/);
+assert.doesNotMatch(nodes.get('thermal-status').textContent,/Javasolt leállás|Változás/);
+vm.runInContext('dashboardOffline()',ctx);
+assert.equal(nodes.get('thermal-status').textContent,'—');
+console.log('PASS thermal observation, stop reason, warning and offline state');

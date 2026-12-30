@@ -99,6 +99,14 @@ void CirculationController::stop(uint64_t now, Reason reason, bool fault) {
     } else {
       ready_memory_ = false;
     }
+    if (reason == Reason::ThermalLimitReached) {
+      ++out_.counters.thermal_cycles;
+      automatic_timeouts_ = 0;
+      if (out_.thermal_streak < UINT32_MAX) ++out_.thermal_streak;
+    } else if (thermal_cycle_) {
+      out_.thermal_streak = 0;
+    }
+    thermal_cycle_ = false;
     if (reason == Reason::MaxRuntime) ++out_.counters.timeout_cycles;
   }
   out_.review_cycle=false;
@@ -110,19 +118,12 @@ void CirculationController::stop(uint64_t now, Reason reason, bool fault) {
 }
 static constexpr float kReducedTargetC = 34.0f;
 
-float CirculationController::returnMinimum(uint64_t now, const TankTemperature& tank) const {
-  if (!tank.valid(now) || tank.c < config_.supply_min_c) return config_.ready_return_min_c;
-  // Allow the same temperature drop from the tank as across the local loop.
-  // Never raise a lower user setting or adapt below the reduced comfort target.
-  return std::min(config_.ready_return_min_c, std::max(kReducedTargetC, tank.c - config_.target_delta_c));
-}
-
 bool CirculationController::warm(uint64_t now, const Inputs& in, bool hysteresis, bool reduced) const {
   const auto& t = in.temperatures;
   if (!t.supply.valid(now, config_.sensor_max_age_ms) || !t.returned.valid(now, config_.sensor_max_age_ms)) return false;
   if (reduced) return t.returned.c >= kReducedTargetC && t.supply.c >= kReducedTargetC;
   float tolerance = hysteresis ? config_.ready_hysteresis_c : 0;
-  return t.returned.c >= returnMinimum(now, in.tank) - tolerance &&
+  return t.returned.c >= config_.ready_return_min_c - tolerance &&
          t.supply.c - t.returned.c <= config_.target_delta_c + tolerance;
 }
 const Snapshot& CirculationController::tick(uint64_t now, const Inputs& in) {
@@ -217,6 +218,8 @@ const Snapshot& CirculationController::tick(uint64_t now, const Inputs& in) {
     hygiene_session_=in.hygiene_session;out_.hygiene_running=true;
     out_.pump_running=true;out_.degraded=false;out_.review_cycle=false;out_.priming=false;
     out_.last_start=Reason::HygieneCycle;++out_.counters.starts_total;++out_.counters.external_starts;
+    out_.thermal_proposal_ms = 0;
+    out_.return_trend_c = NAN;
     ready_memory_=target_tracking_=false;state(State::Circulating,Reason::HygieneCycle);return out_;
   }
   if (out_.pump_running) {
@@ -246,6 +249,22 @@ const Snapshot& CirculationController::tick(uint64_t now, const Inputs& in) {
         return out_;
       }
     } else target_tracking_ = false;
+    // Collect evidence before minute eight. The normal target and all
+    // preceding guards take priority, including during its stability timer.
+    if (thermal_cycle_ && temps.returned.measured_ms > run_started_) {
+      const auto elapsed = uint32_t(now - run_started_);
+      const bool plateau = thermal_.update(uint32_t(temps.returned.measured_ms - run_started_),
+          temps.supply.c, temps.returned.c, in.tank.valid(now) && in.tank.c >= 40,
+          target_tracking_, out_.return_trend_c);
+      if (plateau && elapsed >= config_.min_run_ms) {
+        if (config_.thermal_control) {
+          stop(now, Reason::ThermalLimitReached);
+        } else if (!out_.thermal_proposal_ms) {
+          out_.thermal_proposal_ms = elapsed;
+          ++out_.counters.thermal_proposals;
+        }
+      }
+    }
     // Soft context changes do not abruptly interrupt a bounded active cycle.
     return out_;
   }
@@ -300,6 +319,11 @@ const Snapshot& CirculationController::tick(uint64_t now, const Inputs& in) {
   priming_tracking_=false;
   out_.pump_running = true;
   out_.last_start = diagnostic_request ? Reason::DiagnosticTest : manual ? Reason::Manual : in.request.source==DemandSource::Predicted ? Reason::ComfortWindow : Reason::ExternalImmediate;
+  thermal_cycle_ = out_.last_start == Reason::ComfortWindow && !out_.review_cycle &&
+                   run_limit_ms_ == kHardMaxRunMs;
+  out_.thermal_proposal_ms = 0;
+  out_.return_trend_c = NAN;
+  if (thermal_cycle_) thermal_.begin(temps.returned.c);
   ++out_.counters.starts_total;
   if (manual) ++out_.counters.manual_starts; else if(in.request.source==DemandSource::Predicted)++out_.counters.predictive_starts;else ++out_.counters.external_starts;
   state(State::Circulating, out_.priming ? Reason::SupplyPriming : out_.last_start);
@@ -309,7 +333,7 @@ const Snapshot& CirculationController::tick(uint64_t now, const Inputs& in) {
 StartReadiness CirculationController::readiness(uint64_t now,const Inputs& in) const {
   StartReadiness r;
   r.start_source=startSource(now,in);
-  r.effective_return_min_c = returnMinimum(now, in.tank);
+  r.effective_return_min_c = out_.review_cycle ? kReducedTargetC : config_.ready_return_min_c;
   r.fault_latched=latched_ || clock_fault_;
   auto remaining=[now](uint64_t since,uint32_t limit) {
     return now<since ? limit : now-since>=limit ? uint32_t(0) : uint32_t(limit-(now-since));
@@ -368,6 +392,7 @@ const char* name(Reason r) {
 #define REASON(value, label) case Reason::value: return label;
     REASON(Boot, "BOOT") REASON(NoDemand, "NO_DEMAND") REASON(Manual, "MANUAL")
     REASON(ExternalImmediate, "EXTERNAL_IMMEDIATE") REASON(TargetReached, "TARGET_REACHED")
+    REASON(ThermalLimitReached, "THERMAL_LIMIT_REACHED")
     REASON(MaxRuntime, "MAX_RUNTIME") REASON(Sensors, "SENSOR_FAULT") REASON(OverTemperature, "OVER_TEMPERATURE")
     REASON(HardInhibit, "HARD_INHIBIT") REASON(SoftInhibit, "SOFT_INHIBIT") REASON(WarmLoop, "WARM_LOOP")
     REASON(Cooldown, "COOLDOWN") REASON(TechnicalInterval, "TECHNICAL_INTERVAL") REASON(SupplyCold, "SUPPLY_COLD")
