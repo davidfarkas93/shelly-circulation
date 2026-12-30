@@ -14,6 +14,20 @@
     "reveal": "always"
   },
   {
+    "label": "Verify release signatures",
+    "command": "if test -f build-tests/mbed/usr/include/mbedtls/pk.h; then export MBEDTLS_PREFIX=\"$PWD/build-tests/mbed/usr\"; else export MBEDTLS_PREFIX=/usr; fi; python3 tests/test_release.py",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Rehearse private migration",
+    "command": "python3 tools/check_migration.py",
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
     "label": "Workflow · Review changes",
     "command": "git status --short --branch && git diff --stat && git diff --cached --stat",
     "cwd": "$ZED_WORKTREE_ROOT",

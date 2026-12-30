@@ -79,3 +79,14 @@ PYTHON
   "$task_dir/firmware/shelly_bootstrap/TemperatureService.cpp" \
   -o "$task_dir/build-tests/hygiene_tests"
 "$task_dir/build-tests/hygiene_tests"
+
+"${CXX:-clang++}" -std=c++17 -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined \
+  -I "$task_dir/firmware/shelly_bootstrap" "$task_dir/tests/release_tests.cpp" \
+  -o "$task_dir/build-tests/release_tests"
+"$task_dir/build-tests/release_tests"
+if [ -z "${MBEDTLS_PREFIX:-}" ] && [ -f "$task_dir/build-tests/mbed/usr/include/mbedtls/pk.h" ]; then
+  export MBEDTLS_PREFIX="$task_dir/build-tests/mbed/usr"
+elif [ -z "${MBEDTLS_PREFIX:-}" ] && [ -f /usr/include/mbedtls/pk.h ]; then
+  export MBEDTLS_PREFIX=/usr
+fi
+"${RELEASE_PYTHON:-python3}" "$task_dir/tests/test_release.py"

@@ -42,6 +42,8 @@ assert [(entry["subtype"], entry["offset"], entry["size"]) for entry in apps] ==
 ], "Expected two equal OTA application slots"
 assert all(len(ota) <= entry["size"] for entry in apps)
 assert any(entry["type"] == 1 and entry["subtype"] == 0 for entry in entries), "Missing OTA metadata"
+assert any(p["label"] == "nvs" and p["offset"] == 0x9000 and p["size"] == 0x5000 for p in entries)
+assert factory[0x9000:0xe000] == bytes([255]) * 0x5000, "Factory NVS must be blank"
 ordered = sorted(entries, key=lambda entry: entry["offset"])
 assert all(a["offset"] + a["size"] <= b["offset"] for a, b in zip(ordered, ordered[1:])), "Overlapping partitions"
 assert ordered[-1]["offset"] + ordered[-1]["size"] <= len(factory)

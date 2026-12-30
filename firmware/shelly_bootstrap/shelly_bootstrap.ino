@@ -17,17 +17,26 @@
 #include "EnergyUi.h"
 #include "HaTelemetry.h"
 #include "HtmlStream.h"
-#include "secrets.h"
+#include "DeviceIdentity.h"
+#include "SignedUpdate.h"
 
-static_assert(sizeof(ADMIN_PASSWORD) > 16, "Use an admin password of at least 16 characters.");
-static_assert(sizeof(SETUP_AP_PASSWORD) >= 9 && sizeof(SETUP_AP_PASSWORD) <= 64,
-              "Setup AP password must contain 8-63 characters.");
+release::Identity deviceIdentity;
+SignedUpdate signedUpdate;
+bool provisioned = false;
+
+bool loadIdentity() {
+  Preferences store;
+  if (!store.begin("circ-auth", migrationSeed == nullptr)) return false;
+  bool ok = release::load(store, deviceIdentity, migrationSeed);
+  store.end();
+  return ok;
+}
 
 #if !CONFIG_IDF_TARGET_ESP32C6
 #error "This firmware is exclusively for Shelly 1 Gen4 / ESP32-C6."
 #endif
 
-constexpr char VERSION[] = "1.7.1-mqtt-ack";
+constexpr char VERSION[] = "1.7.1"; // x-release-please-version
 constexpr char HOSTNAME[] = "shelly-circulation";
 constexpr uint32_t WIFI_RETRY_MS = 30000;
 constexpr uint32_t AP_FALLBACK_MS = 45000;
@@ -67,7 +76,7 @@ String htmlEscape(const String &input) {
 }
 
 bool authenticate() {
-  if (server.authenticate("admin", ADMIN_PASSWORD)) return true;
+  if (server.authenticate("admin", deviceIdentity.admin.c_str())) return true;
   server.requestAuthentication();
   return false;
 }
@@ -137,6 +146,11 @@ void handleControllerStatus() {
   uint64_t now = circulation::Runtime::nowMs();
   auto number = [](uint64_t value) { char buffer[24]; snprintf(buffer,sizeof(buffer),"%llu",(unsigned long long)value); return String(buffer); };
   String json = "{\"firmware_version\":\"" + String(VERSION) + "\",\"pump_running\":" + (c.pump_running ? "true" : "false");
+  String controllerId = WiFi.macAddress();
+  controllerId.replace(":", "");
+  controllerId.toLowerCase();
+  json += ",\"controller_id\":\"shelly_circulation_" + controllerId + "\"";
+  json += ",\"migration_build\":" + String(migrationSeed ? "true" : "false");
   json += ",\"hygiene_running\":"+String(c.hygiene_running?"true":"false");
   json += ",\"uptime_s\":" + number(now/1000);
   json += ",\"ha_telemetry_states_sent\":"+String(haTelemetry.publishedStates());
@@ -263,7 +277,7 @@ void handleEnabled() {
 
 void startAccessPoint() {
   if (apRunning) return;
-  apRunning = WiFi.softAP(apName.c_str(), SETUP_AP_PASSWORD);
+  apRunning = WiFi.softAP(apName.c_str(), deviceIdentity.ap.c_str());
   Serial.printf("Setup AP: %s, IP: %s\n", apName.c_str(), WiFi.softAPIP().toString().c_str());
 }
 
@@ -293,11 +307,12 @@ void handleHome() {
   page += csrfToken;
   page += F("';document.getElementById('ota').onsubmit=async(e)=>{e.preventDefault();"
             "const f=document.getElementById('image').files[0],r=document.getElementById('result'),"
-            "b=document.getElementById('send');if(!f)return;b.disabled=true;"
+            "b=document.getElementById('send');const proof=document.getElementById('proof').files[0];if(!f||!proof)return;b.disabled=true;"
             "r.textContent='Feltöltés folyamatban… Ne kapcsold ki az eszközt.';"
-            "try{const data=new FormData();data.append('firmware',f);"
+            "try{const p=JSON.parse(await proof.text());if(p.bytes!==f.size||p.kind!=='ota')throw Error('OTA manifest');"
+            "const data=new FormData();data.append('firmware',f);"
             "const response=await fetch('/update',{method:'POST',headers:{'X-OTA-Token':token,"
-            "'X-Firmware-Size':String(f.size)},body:data});r.textContent=await response.text();}"
+            "'X-Firmware-Proof':[p.version,p.sha256,p.signature].join(':'),'X-Firmware-Size':String(f.size)},body:data});r.textContent=await response.text();}"
             "catch(err){r.textContent='A kapcsolat megszakadt. Ellenőrizd az eszközt: '+err;}"
             "finally{b.disabled=false;}};"
             "const out=document.getElementById('control-result');let loaded=false,sensorKey='';"
@@ -376,13 +391,12 @@ void handleUpload() {
       return;
     }
     uploadSeen = true;
-    uploadAllowed = server.authenticate("admin", ADMIN_PASSWORD) &&
+    uploadAllowed = server.authenticate("admin", deviceIdentity.admin.c_str()) &&
                     server.header("X-OTA-Token") == csrfToken;
     uploadSuccess = false;
     uploadReceived = 0;
     uploadError = "";
     if (!uploadAllowed) return;
-    if (!controllerRuntime.maintenance(true)) { failUpload("Relay OFF was not acknowledged by control task."); return; }
     String sizeText = server.header("X-Firmware-Size");
     bool numericSize = !sizeText.isEmpty() && sizeText.length() <= 8;
     for (size_t i = 0; i < sizeText.length(); ++i) numericSize &= isDigit(sizeText[i]);
@@ -392,6 +406,12 @@ void handleUpload() {
       failUpload("Invalid file or size. Select the ESP32-C6 application .bin.");
       return;
     }
+    if (!signedUpdate.begin(server.header("X-Firmware-Proof").c_str(), uploadExpected,
+                            VERSION, migrationSeed != nullptr)) {
+      failUpload("Invalid signature or version. Select a newer signed OTA and its JSON file.");
+      return;
+    }
+    if (!controllerRuntime.maintenance(true)) { failUpload("Relay OFF was not acknowledged by control task."); return; }
     uploadStarted = Update.begin(uploadExpected, U_FLASH);
     if (!uploadStarted) failUpload(Update.errorString());
   } else if (file.status == UPLOAD_FILE_WRITE && uploadAllowed && uploadStarted) {
@@ -414,14 +434,16 @@ void handleUpload() {
     }
     if (uploadReceived + file.currentSize > uploadExpected) {
       failUpload("File exceeds declared size.");
+    } else if (!signedUpdate.append(file.buf, file.currentSize)) {
+      failUpload("Firmware hash failed.");
     } else if (Update.write(file.buf, file.currentSize) != file.currentSize) {
       failUpload(Update.errorString());
     } else {
       uploadReceived += file.currentSize;
     }
   } else if (file.status == UPLOAD_FILE_END && uploadAllowed && uploadStarted) {
-    if (uploadReceived != uploadExpected || file.totalSize != uploadExpected) {
-      failUpload("Incomplete upload; current firmware retained.");
+    if (uploadReceived != uploadExpected || file.totalSize != uploadExpected || !signedUpdate.matches()) {
+      failUpload("Incomplete or invalid image; current firmware retained.");
     } else {
       // Defer activation until the entire authenticated HTTP request completes.
       uploadSuccess = true;
@@ -436,7 +458,7 @@ void handleUpload() {
 }
 
 void finishUpload() {
-  bool authorized = server.authenticate("admin", ADMIN_PASSWORD);
+  bool authorized = server.authenticate("admin", deviceIdentity.admin.c_str());
   bool tokenValid = server.header("X-OTA-Token") == csrfToken;
   bool success = uploadSuccess && uploadError.isEmpty();
   String error = uploadError.isEmpty() ? String("No complete firmware received.") : uploadError;
@@ -459,6 +481,8 @@ void finishUpload() {
 
 void setup() {
   controllerRuntime.earlyBootOff();
+  provisioned = loadIdentity();
+  if (!provisioned) return;
   // Never enable UART0: its TX (GPIO16) is the Add-on isolator return signal.
   // Diagnostics are served over HTTP; AddonTransport explicitly detaches UART0.
   Serial.printf("\nShelly circulation bootstrap %s\n", VERSION);
@@ -481,7 +505,7 @@ void setup() {
            (unsigned long)esp_random(), (unsigned long)esp_random(), (unsigned long)esp_random());
   csrfToken = token;
   WiFi.persistent(false);
-  WiFi.mode(WIFI_AP_STA);
+  WiFi.mode(WIFI_STA);
   WiFi.setHostname(HOSTNAME);
   WiFi.setAutoReconnect(true);
   String mac = WiFi.macAddress();
@@ -490,8 +514,8 @@ void setup() {
   disconnectedSince = millis();
   if (wifiSsid.isEmpty()) startAccessPoint();
   else connectWifi();
-  const char *headers[] = {"X-OTA-Token", "X-Firmware-Size"};
-  server.collectHeaders(headers, 2);
+  const char *headers[] = {"X-OTA-Token", "X-Firmware-Size", "X-Firmware-Proof"};
+  server.collectHeaders(headers, 3);
   server.on("/", HTTP_GET, handleHome);
   server.on("/wifi", HTTP_POST, handleWifi);
   server.on("/api/learning",HTTP_GET,[](){
@@ -590,6 +614,7 @@ void setup() {
 }
 
 void loop() {
+  if (!provisioned) { delay(250); return; }
   server.handleClient();
   controllerRuntime.persistIfDue();
   learning.poll(controllerRuntime);

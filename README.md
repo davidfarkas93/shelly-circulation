@@ -14,7 +14,7 @@ A fresh tank reading below the start minimum (40 °C by default) still blocks no
 
 ## Run the offline tests
 
-Use Clang with AddressSanitizer and UndefinedBehaviorSanitizer, Python 3 and Node.js. CI uses Node 26.13.1.
+Use Clang with AddressSanitizer and UndefinedBehaviorSanitizer, Python 3 with cryptography and requests, and Node.js. Install Mbed TLS development headers for the device signature test. CI uses Node 26.13.1.
 
 ```sh
 node --version
@@ -33,10 +33,12 @@ arduino-cli core install esp32:esp32@3.3.11
 python3 tools/check_build.py
 ```
 
-The check compiles a temporary copy with disposable credentials. It validates ESP32-C6 headers, DIO flash configuration, the merged image, partition boundaries and both OTA slots. It discards the images and writes a verification report to `build-tests/firmware-report.json`. GitHub Actions runs the same check, scans for secrets and publishes only the report.
+The check compiles a temporary copy with a disposable signing key. It validates ESP32-C6 headers, DIO flash configuration, the merged image, partition boundaries and both OTA slots. It discards the images and writes a verification report to `build-tests/firmware-report.json`. GitHub Actions runs the same check, scans for secrets and publishes only the report.
 
-## Local builds
+## Firmware releases
 
-Copy `firmware/shelly_bootstrap/secrets.example.h` to `secrets.h` in the same directory. Replace both placeholders with distinct random values before running `sh build.sh`. Keep the header and the resulting images private. The images embed credentials. Neither build command flashes a device.
+Read [Releases and recovery](RELEASES.md) before using any build. The controller reads its login and setup AP passwords from NVS. A controller without a valid record leaves the relay off and does not start networking. Existing controllers need one private migration. Subsequent versions use the same signed OTA image for every provisioned controller on this hardware.
+
+The optional Home Assistant MQTT Update companion starts in discovery-only mode. Installation needs explicit configuration and a trusted HTTPS route. No tool in the verification suite accesses a live device.
 
 The default build will only initialize an erased filesystem partition if mounting fails. It leaves unfamiliar nonempty partitions intact. Site-specific provisioning, diagnostics and deployment scripts are outside this repository.

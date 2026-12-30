@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - name: Reject private inputs and generated firmware
         run: |
-          if git ls-files | grep -Ei '(^|/)(archive|diagnostics|backups|private|build(-[^/]*)?|dist(-[^/]*)?)/|(^|/)(credentials\.txt|secrets\.h|stock_fingerprint\.h|\.env(\..*)?)$|\.(elf|bin|map|key|pem|hex|uf2)$' | grep -vx 'tests/fixtures/energy-v1.hex'; then
+          if git ls-files | grep -Ei '(^|/)(archive|diagnostics|backups|private|build(-[^/]*)?|dist(-[^/]*)?)/|(^|/)(credentials\.(txt|json)|ReleaseKey\.h|secrets\.h|stock_fingerprint\.h|\.env(\..*)?)$|\.(elf|bin|map|key|pem|hex|uf2)$' | grep -vx 'tests/fixtures/energy-v1.hex'; then
             echo "Remove the private inputs or compiled artifacts listed above."
             exit 1
           fi
@@ -47,11 +47,13 @@ jobs:
         with:
           node-version: '26.13.1'
           package-manager-cache: false
+      - name: Install Python build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y python3-cryptography python3-requests libmbedtls-dev
       - name: Run host tests with sanitizers and Node
         run: |
           node --version
           clang++ --version
-          sh test.sh
+          RELEASE_PYTHON=/usr/bin/python3 sh test.sh
 
   firmware:
     name: Compile and verify ESP32-C6 images
@@ -62,6 +64,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install Python build dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y python3-cryptography python3-requests
       - name: Install Arduino CLI and ESP32 core
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/cli.tgz" https://github.com/arduino/arduino-cli/releases/download/v1.5.1/arduino-cli_1.5.1_Linux_64bit.tar.gz
@@ -69,8 +73,8 @@ jobs:
           tar -xzf "$RUNNER_TEMP/cli.tgz" -C "$RUNNER_TEMP" arduino-cli
           "$RUNNER_TEMP/arduino-cli" core update-index
           "$RUNNER_TEMP/arduino-cli" core install esp32:esp32@3.3.11
-      - name: Build with temporary credentials and discard images
-        run: ARDUINO_CLI="$RUNNER_TEMP/arduino-cli" python3 tools/check_build.py
+      - name: Build with a disposable signing key and discard images
+        run: ARDUINO_CLI="$RUNNER_TEMP/arduino-cli" /usr/bin/python3 tools/check_build.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: firmware-verification

@@ -29,7 +29,7 @@ const char DASHBOARD_SETTINGS[] PROGMEM = R"HTML(
 )HTML";
 const char DASHBOARD_AFTER_WIFI[] PROGMEM = R"HTML(
 <label>Wi-Fi jelszó<input type="password" name="password" maxlength="64" autocomplete="new-password"></label></div><p>Üres jelszóval az eddigi jelszó megmarad, ha a hálózat neve nem változik.</p><button>Mentés és újraindítás</button></form></details>
-<details><summary>Firmware frissítés</summary><form id="ota"><label>Alkalmazásfájl (.bin)<input id="image" type="file" accept=".bin" required></label><p>Csak az OTA alkalmazásfájlját használd. A factory / merged képfájl nem ide való.</p><button id="send">Frissítés indítása</button></form><pre id="result" role="status"></pre></details></section>
+<details><summary>Firmware frissítés</summary><form id="ota"><label>Aláírás (firmware-ota.json)<input id="proof" type="file" accept=".json" required></label><label>Alkalmazásfájl (.bin)<input id="image" type="file" accept=".bin" required></label><p>Csak az OTA alkalmazásfájlját használd. A factory / merged képfájl nem ide való.</p><button id="send">Frissítés indítása</button></form><pre id="result" role="status"></pre></details></section>
 <footer><span>Autonóm cirkulációvezérlő</span><span id="footer-version"></span></footer></main>
 )HTML";
 const char DASHBOARD_JS[] PROGMEM = R"JS(

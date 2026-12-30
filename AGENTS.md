@@ -12,3 +12,7 @@ Open Zed’s task picker and run `Verify` for the standard check. The command so
 Other tasks include `Compile firmware`.
 
 See the [architecture and verification decision](WORKFLOW.md). Use the Workflow tasks in [.zed/tasks.json](.zed/tasks.json) to review context and changes.
+
+## Release checks
+
+Read [RELEASES.md](RELEASES.md). Use the Verify release signatures and Rehearse private migration tasks with synthetic inputs only. Never read a real credential file for testing. Keep signing keys outside the build. Only the separately authorized protected release workflow may attach generic images to a draft. Keep CI artifacts report-only. Check automation, publication, provisioning and operation separately.
